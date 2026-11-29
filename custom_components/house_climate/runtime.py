@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_FLOOR
 import logging
@@ -18,7 +18,7 @@ from homeassistant.components.climate.const import DATA_COMPONENT
 from homeassistant.helpers.temperature import display_temp
 from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
 from .handoff import notification_disposition
 from .const import SIGNAL_STATUS
@@ -981,6 +981,9 @@ class ControllerRuntime:
         self.notification_settings = notification_settings
         self.seasonal_state = None
         self.thermal_storage = None
+        self.replay_archive = None
+        self.replay_archive_error = None
+        self._thermal_alert_unsub = None
         self.head_fan_trials = None
         self.api = NativeAPI(hass, live, self.stop_event, config)
         self.api.heartbeat_notify = self._async_heartbeat_changed
@@ -1101,6 +1104,26 @@ class ControllerRuntime:
         except Exception:
             self.thermal_storage = None
             _LOGGER.warning("Thermal history could not start; control is unaffected", exc_info=True)
+
+        if self.notifications is not None:
+            from .controller.thermal_alerts import CHECK_SECONDS, ThermalRecorderAlerts
+            monitor = ThermalRecorderAlerts(self.notifications)
+
+            @callback
+            def check_thermal_recorder(_now):
+                storage = self.thermal_storage
+                monitor.check(storage.diagnostics if storage else {"status": "unavailable"})
+                replay = self.replay_archive
+                state = replay.capture.diagnostics if replay else {}
+                nearing_cap = (state.get("storage_bytes", 0)*5 >= state.get("storage_cap", 1)*4)
+                self.notifications.update(
+                    "raw_archive_at_risk", bool(self.replay_archive_error or state.get("error") or nearing_cap),
+                    "Home Climate replay archive needs attention",
+                    "Raw replay capture could not start, failed a write, or is above 80% of its local budget. "
+                    "Check Home Climate diagnostics and the NAS collector. Climate control is unaffected.")
+
+            self._thermal_alert_unsub = async_track_time_interval(
+                self.hass, check_thermal_recorder, timedelta(seconds=CHECK_SECONDS))
 
     def _settings(self, states, config, now, strict=False):
         settings = self.comfort.settings(states, config, now, strict=strict)
@@ -1392,15 +1415,32 @@ class ControllerRuntime:
 
     def _run(self):
         error = None
+        archive = None
+        try:
+            from .controller.archive_transport import ArchiveRuntime
+            if not self.config.legacy:
+                archive = ArchiveRuntime.open(
+                    self.hass.config.path("home_climate_archive.json"),
+                    self.hass.config.path(".cache", "house_climate_replay.sqlite"),
+                    self.config)
+            self.replay_archive = archive
+            self.replay_archive_error = None
+        except Exception as exc:
+            self.replay_archive_error = type(exc).__name__
+            _LOGGER.warning("Home Climate replay archive could not start; control is unaffected: %s",
+                            type(exc).__name__)
         try:
             args = SimpleNamespace(live=self.live, once=False, snapshot=None, at=None)
             run_loop(args, self.config, ha_client=self.api,
                      stop_event=self.stop_event, wake_event=self.wake_event, event_callback=self._report,
-                     settings_provider=self._settings if self.comfort else None)
+                     settings_provider=self._settings if self.comfort else None,
+                     replay_capture=archive.capture if archive else None)
         except Exception as exc:
             error = str(exc)
             _LOGGER.exception("Controller worker stopped unexpectedly")
         finally:
+            if archive is not None:
+                archive.close()
             self.hass.loop.call_soon_threadsafe(self._async_finished, error)
 
     @callback
@@ -1617,6 +1657,9 @@ class ControllerRuntime:
             return await self._async_stop(wait_for_ack)
 
     async def _async_stop(self, wait_for_ack):
+        if self._thermal_alert_unsub is not None:
+            self._thermal_alert_unsub()
+            self._thermal_alert_unsub = None
         self.stop_event.set()
         self.wake_event.set()
         self._set_unload_phase("comfort_storage")

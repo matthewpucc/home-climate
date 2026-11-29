@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.40
+
+- Add an opt-in private raw replay archive pilot with a dedicated LAN TLS listener, verified NAS receipts, and offline policy replay. Capture and local reclaim are disabled by default; existing backups and control are unchanged.
+- Add normal-priority alerts for stalled and recovered thermal recording.
+
 ## 0.9.39
 
 - Prefer active cooling demand over comfort-only aim for directed purifier airflow, and reject cooling transfer from a warmer source room.

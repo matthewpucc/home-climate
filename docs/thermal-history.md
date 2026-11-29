@@ -133,3 +133,15 @@ that previously existed in WAL, reopen it, and verify the evidence survives.
 This verifies SQLite restore consistency, not a completed live Supervisor restore.
 Use HA's normal backup lifecycle, not a manual copy of an actively written main
 file. No generic DB-file export or automatic full VACUUM is implemented here.
+
+### Recorder health notification
+
+When Home Climate's notification manager is enabled, it checks recorder
+progress every 30 seconds. If no commit succeeds for 15 minutes, it posts one
+normal-priority incident through the existing HA notification route, including
+a persistent notification. A failed startup also alerts after that grace.
+Intentional backup pauses do not open or clear an incident. A successful new
+commit resolves the notice and posts one normal-priority recovery notice;
+it does not fill the recording gap. The recorder distinguishes its own
+storage-budget and free-space guards from unspecified I/O failures. Normal
+climate control is unaffected; fan trials still require healthy recording.
