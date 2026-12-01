@@ -228,7 +228,8 @@ def evaluate_power(states, bindings: PowerBindings, now=None):
 class HeaterPowerGuard:
     """HA-loop guard independent of comfort ownership and the worker heartbeat."""
 
-    def __init__(self, hass, bindings: PowerBindings, *, live, entry_id, notify, clock=time.monotonic, wall_clock=time.time):
+    def __init__(self, hass, bindings: PowerBindings, *, live, entry_id, notify, auxiliary_disabled=False,
+                 clock=time.monotonic, wall_clock=time.time):
         if not is_dataclass(bindings):
             raise TypeError("A validated PowerBindings dataclass is required")
         for role, domain in (("heater", "climate"), ("heater_switch", "switch"),
@@ -241,6 +242,7 @@ class HeaterPowerGuard:
             if not isinstance(entity, str) or not entity.startswith(domain + "."):
                 raise ValueError(f"Invalid {role} power binding")
         self.bindings = bindings
+        self.auxiliary_disabled = auxiliary_disabled
         if bindings.heater_current is not None and getattr(bindings, "heater_power", None) is not None:
             raise ValueError("Choose either a heater current or heater power meter")
         self.entity_ids = bindings.entity_ids
@@ -1384,6 +1386,9 @@ class HeaterPowerGuard:
         """Recheck immediately before dispatch; callers always permit Off."""
         if entity_id != self.bindings.heater:
             return
+        if self.auxiliary_disabled:
+            from .controller.ha import HAActivationDeferred
+            raise HAActivationDeferred("Auxiliary disabled")
         self._observe()
         if self.manual_control:
             from .controller.ha import HAActivationDeferred
@@ -1952,6 +1957,8 @@ class HeaterPowerGuard:
     async def async_supervised_recovery(self, *, confirm=False, operator_present=False,
                                         local_cutoff_available=False):
         """One explicit supervised attempt from an exhausted guard-owned cutoff."""
+        if self.auxiliary_disabled:
+            raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         if any(value is not True for value in (confirm, operator_present, local_cutoff_available)):
             raise RuntimeError("Explicit confirmation, a present operator and an available local cutoff are required")
         if (self._supervised_recovery["used"] or self.commissioning_busy
@@ -2100,6 +2107,8 @@ class HeaterPowerGuard:
 
     async def async_commission_relay(self, *, confirm=False):
         """Explicit supervised maintenance; returns after cut, not after cooldown."""
+        if self.auxiliary_disabled:
+            raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         if type(confirm) is not bool or not confirm:
             raise RuntimeError("Explicit confirm: true is required for a physical relay test")
         if self._commissioning_task is not None and not self._commissioning_task.done():
@@ -2291,6 +2300,8 @@ class HeaterPowerGuard:
 
     async def async_approve_restore(self, *, confirm=False):
         """Approve one bounded dedicated-relay recovery; never shared AC On."""
+        if self.auxiliary_disabled:
+            raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         if confirm is not True:
             raise RuntimeError("Explicit confirmation is required before restoring heater power")
         if self._recovery_task is not None and not self._recovery_task.done():
@@ -2773,6 +2784,8 @@ class HeaterPowerGuard:
     def _service(self, domain, service, entity, *, _before_dispatch=None, **data):
         if not self.live:
             raise RuntimeError("Shadow power guard forbids service calls")
+        if self.auxiliary_disabled and domain == "switch" and service == "turn_on":
+            raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         shared = entity == getattr(self.bindings, "emergency_ac_switch", None)
         if shared and (domain != "switch" or service != "turn_off"):
             raise RuntimeError("The emergency guard never turns shared AC On")
@@ -3027,7 +3040,7 @@ class HeaterPowerGuard:
         self._publish()
 
     def _restore_authorized(self):
-        return not self.manual_control and (self.commissioning_active or (
+        return not self.auxiliary_disabled and not self.manual_control and (self.commissioning_active or (
             self._restore_approved_until is not None and self._clock() < self._restore_approved_until))
 
     async def _restore(self):

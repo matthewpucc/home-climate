@@ -236,6 +236,8 @@ class Config:
     zones: dict[str, Zone]
     heater_entity: str | None = None
     auxiliary_room: str | None = None
+    auxiliary_disabled: bool = False
+    auxiliary_identity_entity: str | None = None
     auxiliary_fan_enabled: bool = True
     auxiliary_dynamic_stop: bool = False
     fan_controls: dict[str, FanControl] = field(default_factory=dict)
@@ -408,6 +410,13 @@ class Config:
             raise ValueError("Temperature limits must be finite and at least 3°F apart")
         if type(self.equipment_timing_confirmed) is not bool or type(self.heater_setpoint_confirmed) is not bool:
             raise ValueError("Commissioning flags must be booleans")
+        if type(self.auxiliary_disabled) is not bool:
+            raise ValueError("Auxiliary disabled must be a boolean")
+        if self.auxiliary_identity_entity is not None and (
+                not isinstance(self.auxiliary_identity_entity, str)
+                or not re.fullmatch(r"fan\.[a-z0-9_]+", self.auxiliary_identity_entity)
+                or self.auxiliary_identity_entity in self.fans.values()):
+            raise ValueError("Auxiliary identity must be a separate fan entity")
         if type(self.auxiliary_dynamic_stop) is not bool:
             raise ValueError("Auxiliary dynamic stop must be a boolean")
         if len(set(self.heads.values())) != len(self.heads) or self.heater_entity in self.heads.values():

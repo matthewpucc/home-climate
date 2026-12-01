@@ -132,6 +132,8 @@ class HouseBindings:
     outdoor: tuple[OutdoorProbe, ...] = ()
     notifications: NotificationSettings = field(default_factory=NotificationSettings)
     whole_fahrenheit_heads: tuple[str, ...] = ()
+    auxiliary_disabled: bool = False
+    auxiliary_identity_entity: str | None = None
 
     def __post_init__(self):
         if not all(isinstance(value, Mapping) for value in (self.heads, self.rooms, self.fans, self.windows)):
@@ -151,6 +153,15 @@ class HouseBindings:
         if len(set(heads.values()) | {heater}) != len(heads) + 1:
             raise BindingsError("Heads and the auxiliary heater must be distinct")
         fans = {role: _entity(value, "fan", f"fans.{role}") for role, value in fans.items()}
+        if type(self.auxiliary_disabled) is not bool:
+            raise BindingsError("auxiliary_disabled must be a boolean")
+        if self.auxiliary_identity_entity is not None:
+            _entity(self.auxiliary_identity_entity, "fan", "auxiliary_identity_entity")
+            if self.auxiliary_identity_entity in fans.values():
+                raise BindingsError("The auxiliary identity entity cannot be a circulation fan")
+        if self.auxiliary_disabled and (not isinstance(self.power, PowerBindings)
+                or not self.power.heater_switch or not self.auxiliary_identity_entity):
+            raise BindingsError("Parking auxiliary heat requires a dedicated heater switch and its physical fan identity")
         if len(set(fans.values())) != len(fans):
             raise BindingsError("Fan roles must use distinct devices")
         rooms, probes, physical_sources = {}, set(), {}
@@ -225,7 +236,8 @@ class HouseBindings:
 
     @classmethod
     def from_dict(cls, raw):
-        _keys(raw, {"heads", "rooms", "fans", "heater", "power"}, "Bindings", optional={"windows", "outdoor", "notifications", "whole_fahrenheit_heads"})
+        _keys(raw, {"heads", "rooms", "fans", "heater", "power"}, "Bindings", optional={"windows", "outdoor", "notifications", "whole_fahrenheit_heads",
+                    "auxiliary_disabled", "auxiliary_identity_entity"})
         _keys(raw["heads"], HEAD_ROLES, "heads")
         _keys(raw["rooms"], ROOM_ROLES, "rooms")
         _keys(raw["fans"], FAN_ROLES, "fans", optional=OPTIONAL_FAN_ROLES)
@@ -253,7 +265,8 @@ class HouseBindings:
         if not isinstance(outdoor, list) or any(not isinstance(item, dict) for item in outdoor):
             raise BindingsError("outdoor must list explicit current-temperature source objects")
         return cls(raw["heads"], raw["rooms"], raw["fans"], raw["heater"], power, windows, outdoor,
-                   NotificationSettings.from_dict(raw.get("notifications")), raw.get("whole_fahrenheit_heads", ()))
+                   NotificationSettings.from_dict(raw.get("notifications")), raw.get("whole_fahrenheit_heads", ()),
+                   raw.get("auxiliary_disabled", False), raw.get("auxiliary_identity_entity"))
 
     def room_probes(self, room):
         """Resolve legacy IDs and explicit physical-source mappings uniformly."""
@@ -267,6 +280,10 @@ class HouseBindings:
                                   if isinstance(probe, Probe) else probe) for probe in probes]
                           for role, probes in self.rooms.items()},
                 "fans": dict(self.fans), "heater": self.heater, "power": power}
+        if self.auxiliary_disabled:
+            result["auxiliary_disabled"] = True
+        if self.auxiliary_identity_entity:
+            result["auxiliary_identity_entity"] = self.auxiliary_identity_entity
         if self.whole_fahrenheit_heads:
             result["whole_fahrenheit_heads"] = list(self.whole_fahrenheit_heads)
         if self.windows:

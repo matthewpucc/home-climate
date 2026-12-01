@@ -85,3 +85,25 @@ For supported Matter dedicated switches, recovery performs one read-only OnOff a
 Auxiliary recovery ownership remains independent of other comfort ownership. Other heads and fans can continue once their own barriers clear. On ordinary exit, restart or fault, configured recovery handoff applies to devices Home Climate owns; a manually owned Dyson is excluded. Genuine unresolved faults can prevent parts of the handoff and require a critical alert rather than false success. A stopped HA process cannot issue commands until service resumes.
 
 See [release acceptance](release-baseline-acceptance.md) and the separately armed [thermal experiment series](thermal-experiment-series.md). Neither installing the integration nor reading those protocols starts an experiment.
+
+### Parking auxiliary equipment
+
+With the dedicated heater outlet already Off, add two top-level fields to the
+private Home Climate bindings and reload the integration through its managed
+lifecycle:
+
+```json
+{
+  "auxiliary_disabled": true,
+  "auxiliary_identity_entity": "fan.example_heater_identity"
+}
+```
+
+The example is a fragment. The identity entity must be the parked heater's own
+registered fan sibling, not a room purifier or the outlet. It supplies
+physical-device separation evidence when the heater's climate entity is missing;
+it is never commanded. A known shared device is still rejected. No automatic
+heater heat, heater fan-only, or positive relay recovery is permitted while parked.
+Shutdown reconciliation and the load and power interlocks remain in place.
+Remove the maintenance setting only once the genuine heater is reachable and
+normal power-guard recovery prerequisites can be satisfied.

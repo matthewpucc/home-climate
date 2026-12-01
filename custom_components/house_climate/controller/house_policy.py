@@ -185,6 +185,8 @@ def house_configuration(previous=None, bindings=None, protection=None, policy_se
         "heartbeat_timeout_seconds": 300, "auxiliary_heartbeat_timeout_seconds": 120,
         "equipment_timing_confirmed": True,
         "heater_entity": bindings.heater, "auxiliary_room": identities["living"],
+        "auxiliary_disabled": bindings.auxiliary_disabled,
+        "auxiliary_identity_entity": bindings.auxiliary_identity_entity,
         "auxiliary_fan_enabled": True, "auxiliary_dynamic_stop": True, "heater_high_setpoint_f": 80,
         "heater_cutoff_f": 70, "heater_setpoint_confirmed": True,
         "auxiliary_policy": {}, "seasonal_policy": {"enabled": True},

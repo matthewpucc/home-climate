@@ -202,6 +202,11 @@ class Policy:
         name = self.config.auxiliary_room
         reading = rooms.get(name)
         target = plan.room_targets.get(name)
+        if self.config.auxiliary_disabled:
+            self.auxiliary_dispatch.active = False
+            plan.heater_on = plan.auxiliary_fan_only = self.heater_on = False
+            plan.auxiliary_policy = {"requested": False, "reason": "Auxiliary disabled"}
+            return
         if not self.config.heater_entity or target is None:
             plan.heater_on = plan.auxiliary_fan_only = self.heater_on = False
             return

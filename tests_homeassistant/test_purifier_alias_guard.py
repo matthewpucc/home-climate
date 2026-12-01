@@ -124,6 +124,33 @@ class PurifierAliasGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored.recovering)
         return restored, stored
 
+    async def test_parked_guard_rejects_heat_and_fan_only_at_dispatch(self):
+        from house_climate.bindings import example_bindings
+        from custom_components.house_climate.controller.ha import HAActivationDeferred
+        from custom_components.house_climate.power_guard import HeaterPowerGuard
+        bindings = example_bindings().power
+        guard = HeaterPowerGuard(self.hass, bindings, live=True, entry_id="parked-test",
+                                 notify=lambda: None, auxiliary_disabled=True)
+        for mode in ("heat", "fan_only"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(HAActivationDeferred, "Auxiliary disabled"):
+                guard.check_activation(bindings.heater, {"hvac_mode": mode})
+        self.assertIsNone(guard.check_activation("climate.some_other_head", {"hvac_mode": "heat"}))
+
+    async def test_parked_auxiliary_uses_registered_sibling_without_allowing_its_alias(self):
+        registry = er.async_get(self.hass)
+        witness = "fan.heater_identity"
+        self.register(witness, self.heater_device.id)
+        registry.async_update_entity(self.heater, device_id=None)
+        parked = replace(self.config(), auxiliary_disabled=True, auxiliary_identity_entity=witness)
+        self.assertIn("unverified", self.issue())
+        self.assertIsNone(self.issue(parked))
+        self.alias()
+        self.assertIn("alias", self.issue(parked))
+        self.assertIn("alias", self.issue(parked, activation=False))
+        registry.async_update_entity(self.fan, device_id=self.purifier_device.id)
+        registry.async_update_entity(witness, device_id=None)
+        self.assertIn("unverified", self.issue(parked))
+
     async def test_dashboard_positive_override_requires_identity_when_configured_floor_is_zero(self):
         runtime = await self.ready(minimum=0)
         room = next(f.room for f in runtime.config.fan_controls.values() if f.entity_id == self.fan)
