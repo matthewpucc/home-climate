@@ -81,11 +81,23 @@ def purifier_identity_issue(hass, config, entity, *, activation=True, require_id
     from homeassistant.helpers import entity_registry as er
 
     registry = er.async_get(hass)
-    heater_devices = {entry.device_id if (entry := registry.async_get(heater)) else None
-                      for heater in heaters}
+    heater_devices_by_entity = {heater: entry.device_id if (entry := registry.async_get(heater)) else None
+                                for heater in heaters}
+    witness_id = None
+    if config.auxiliary_disabled and config.auxiliary_identity_entity:
+        witness = registry.async_get(config.auxiliary_identity_entity)
+        if witness is not None and witness.platform != "house_climate":
+            witness_id = witness.device_id
+        native_id = heater_devices_by_entity.get(config.heater_entity)
+        # Only the current intentionally parked heater can use its explicitly
+        # bound sibling as registry evidence. Retired or manual devices still
+        # need independent proof; a mismatch is never substituted.
+        if config.heater_entity in heaters and witness_id and native_id in (None, witness_id):
+            heater_devices_by_entity[config.heater_entity] = witness_id
+    heater_devices = set(heater_devices_by_entity.values())
     fan_entry = registry.async_get(entity)
     fan_device = fan_entry.device_id if fan_entry else None
-    if fan_device and fan_device in heater_devices:
+    if fan_device and (fan_device in heater_devices or fan_device == witness_id):
         return "Purifier binding is an auxiliary heater fan alias; use a separate physical purifier"
     provider = getattr(controls, "fan_controls_provider", None)
     fans = provider() if provider else config.fan_controls

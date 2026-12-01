@@ -1111,11 +1111,15 @@ class AuxiliaryPlan(ControllerEntity):
 
     @property
     def available(self):
+        if self.runtime.config.auxiliary_disabled:
+            return True
         return (self.runtime.status.get("auxiliary_manual") is True
                 or (has_plan(self.runtime.status) and "heater_on" in self.runtime.status))
 
     @property
     def native_value(self):
+        if self.runtime.config.auxiliary_disabled:
+            return "Auxiliary disabled · no heater starts"
         if not self.available:
             return None
         status = self.runtime.status

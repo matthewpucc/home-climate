@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.41
+
+- Add an opt-in auxiliary maintenance mode for a dedicated heater outlet. Prevent auxiliary heat, fan-only and relay restoration while retaining existing shutdown and guard records. Keep unrelated heat pumps and purifiers operating.
+- Allow an explicitly bound, distinct heater fan registry identity to prove separation when the parked heater climate entity is missing. Unknown and shared identities still fail closed.
+
 ## 0.9.40
 
 - Add an opt-in private raw replay archive pilot with a dedicated LAN TLS listener, verified NAS receipts, and offline policy replay. Capture and local reclaim are disabled by default; existing backups and control are unchanged.

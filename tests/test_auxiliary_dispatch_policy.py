@@ -30,6 +30,19 @@ class AuxiliaryDispatchTests(unittest.TestCase):
         observed = now if stamp is None else PEAK + timedelta(seconds=stamp)
         return self.dispatch.decide(reading(temperature, observed), now, self.band, **kwargs)
 
+    def test_parked_auxiliary_cancels_heat_and_fan_without_changing_head_plan(self):
+        cfg = replace(self.config, auxiliary_disabled=True)
+        policy = Policy(cfg)
+        policy.auxiliary_dispatch.active = policy.heater_on = True
+        plan = Plan(mode="heat", head_targets_f={next(iter(cfg.heads.values())): 76},
+                    heater_on=True, auxiliary_fan_only=True)
+        original_heads = dict(plan.head_targets_f)
+        policy.update_auxiliary(plan, {}, {}, PEAK)
+        self.assertFalse(plan.heater_on or plan.auxiliary_fan_only or policy.heater_on)
+        self.assertFalse(policy.auxiliary_dispatch.active)
+        self.assertEqual(plan.auxiliary_policy["reason"], "Auxiliary disabled")
+        self.assertEqual(plan.head_targets_f, original_heads)
+
     def test_peak_sustained_one_degree_deficit_needs_qualified_progress(self):
         for seconds in (0, 300, 600, 899):
             self.assertFalse(self.tick(seconds).requested)

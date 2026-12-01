@@ -679,6 +679,8 @@ class NativeAPI:
             if issue or confirming:
                 raise HAActivationDeferred(issue or HEARTBEAT_WAIT_REASON)
             controls.check_activation(body.get("entity_id"), body, generation=generation)
+        if activation and self.config.auxiliary_disabled and body.get("entity_id") == self.config.heater_entity:
+            raise HAActivationDeferred("Auxiliary disabled")
         if activation and self.power_guard is not None:
             # Check on HA's loop immediately before dispatch, not against an old
             # worker snapshot. Off requests always remain allowed.
@@ -1066,7 +1068,7 @@ class ControllerRuntime:
                 from .power_guard import HeaterPowerGuard
                 self.power_guard = HeaterPowerGuard(
                     self.hass, bindings=self.power_bindings, live=self.live, entry_id=entry_id,
-                    notify=self._async_power_guard_changed)
+                    notify=self._async_power_guard_changed, auxiliary_disabled=self.config.auxiliary_disabled)
                 self.api.power_guard = self.power_guard
                 self.power_guard.pending_external_jobs = lambda: (
                     self.api.service_jobs({self.config.heater_entity})

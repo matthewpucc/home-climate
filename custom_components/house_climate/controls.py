@@ -706,6 +706,8 @@ class NativeControls:
         heater = self.config.heater_entity
         if not heater or type(manual) is not bool:
             raise HAError("A configured auxiliary and a boolean ownership choice are required")
+        if self.config.auxiliary_disabled:
+            raise HAError("Auxiliary disabled; remove the maintenance setting before transferring ownership")
         if manual == self.auxiliary_manual:
             return
         if self._closing or self._manual_transition:

@@ -44,6 +44,16 @@ class CommissioningDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         guard.commissioning_controller_off = lambda: True
         return guard
 
+    async def test_disabled_auxiliary_cannot_activate_or_restore_power(self):
+        self.guard.auxiliary_disabled = True
+        self.assertFalse(self.guard._restore_authorized())
+        with self.assertRaisesRegex(RuntimeError, "Auxiliary disabled"):
+            self.guard._service("switch", "turn_on", self.bindings.heater_switch)
+        for method in (self.guard.async_approve_restore, self.guard.async_commission_relay,
+                       self.guard.async_supervised_recovery):
+            with self.assertRaisesRegex(RuntimeError, "Auxiliary disabled"):
+                await method(confirm=True)
+
     async def asyncTearDown(self):
         self.hass.release.set()
         self.hass.release_switch_on.set()

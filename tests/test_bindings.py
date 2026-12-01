@@ -30,6 +30,26 @@ class PrivateBindingsTests(unittest.TestCase):
         self.assertNotIn("heater", self.raw["power"])
         house_configuration(bindings=self.example).validate(live=True)
 
+    def test_disabled_auxiliary_requires_a_dedicated_relay_and_separate_witness(self):
+        raw = deepcopy(self.raw)
+        raw["auxiliary_disabled"] = True
+        with self.assertRaisesRegex(BindingsError, "physical fan identity"):
+            HouseBindings.from_dict(raw)
+        raw["auxiliary_identity_entity"] = raw["fans"]["office"]
+        with self.assertRaisesRegex(BindingsError, "cannot be a circulation fan"):
+            HouseBindings.from_dict(raw)
+        raw["auxiliary_identity_entity"] = "fan.example_heater_identity"
+        bindings = HouseBindings.from_dict(raw)
+        self.assertEqual(bindings.to_dict(), raw)
+        config = house_configuration(bindings=bindings)
+        self.assertTrue(config.auxiliary_disabled)
+        self.assertEqual(config.auxiliary_identity_entity, "fan.example_heater_identity")
+        self.assertEqual(config.heater_entity, bindings.heater)
+        raw["power"]["heater_switch"] = None
+        raw["power"]["emergency_ac_switch"] = "switch.example_shared_ac"
+        with self.assertRaisesRegex(BindingsError, "dedicated heater switch"):
+            HouseBindings.from_dict(raw)
+
     def test_no_implicit_device_fallback_in_policy_or_file_loader(self):
         with self.assertRaises(BindingsError):
             house_configuration()
