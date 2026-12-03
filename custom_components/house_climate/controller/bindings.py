@@ -60,7 +60,18 @@ class PowerBindings:
     heater_power: str | None = None
     ac_output_switch: str | None = None
 
+    supply_profile: str = "bluetti_output"
+
     def __post_init__(self):
+        if self.supply_profile not in ("bluetti_output", "shelly_meter"):
+            raise BindingsError("power.supply_profile must be bluetti_output or shelly_meter")
+        if self.supply_profile == "shelly_meter" and (
+                not self.heater_power or not self.heater_switch
+                or self.emergency_ac_fallback_enabled is not True or not self.emergency_ac_switch
+                or self.ac_output_switch not in (None, self.emergency_ac_switch)
+                or self.aggregate_stop_confirmation is not None):
+            raise BindingsError("shelly_meter requires a dedicated relay and watt meter, enabled shared AC "
+                                "fallback with matching AC read/cut bindings, and no aggregate stop policy")
         if type(self.emergency_ac_fallback_enabled) is not bool:
             raise BindingsError("power.emergency_ac_fallback_enabled must be a boolean")
         if self.emergency_ac_fallback_enabled and self.emergency_ac_switch is None:
@@ -73,6 +84,7 @@ class PowerBindings:
                 or not re.fullmatch(r"notify\.[a-z0-9_]+", self.emergency_notify_service)):
             raise BindingsError("power.emergency_notify_service must be a notify service name")
         values = asdict(self)
+        values.pop("supply_profile")
         values.pop("aggregate_stop_confirmation")
         values.pop("emergency_ac_fallback_enabled")
         values.pop("emergency_notify_service")
@@ -97,13 +109,15 @@ class PowerBindings:
     @property
     def entity_ids(self):
         return frozenset(value for role, value in asdict(self).items()
-                         if role not in {"aggregate_stop_confirmation", "emergency_ac_fallback_enabled",
+                         if role not in {"supply_profile", "aggregate_stop_confirmation", "emergency_ac_fallback_enabled",
                                          "emergency_notify_service"}
                          and value is not None)
 
     def to_dict(self):
         """Keep absent optional stages absent in existing private wiring files."""
         result = asdict(self)
+        if self.supply_profile == "bluetti_output":
+            result.pop("supply_profile")
         result.pop("heater")
         result.pop("aggregate_stop_confirmation")
         if self.emergency_ac_switch is None:
@@ -243,7 +257,8 @@ class HouseBindings:
         _keys(raw["fans"], FAN_ROLES, "fans", optional=OPTIONAL_FAN_ROLES)
         _keys(raw["power"], POWER_ROLES, "power",
               optional={"emergency_ac_switch", "emergency_ac_fallback_enabled",
-                        "aggregate_stop_confirmation", "emergency_notify_service", "heater_power", "ac_output_switch"})
+                        "aggregate_stop_confirmation", "emergency_notify_service", "heater_power", "ac_output_switch",
+                        "supply_profile"})
         for role, selected in raw["rooms"].items():
             if not isinstance(selected, list):
                 raise BindingsError(f"rooms.{role} must list ambient sensor entity IDs")

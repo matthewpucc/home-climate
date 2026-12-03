@@ -107,3 +107,31 @@ heater heat, heater fan-only, or positive relay recovery is permitted while park
 Shutdown reconciliation and the load and power interlocks remain in place.
 Remove the maintenance setting only once the genuine heater is reachable and
 normal power-guard recovery prerequisites can be satisfied.
+
+### Optional dedicated-meter supply profile
+
+The default remains `power.supply_profile: "bluetti_output"`. The alternate
+`"shelly_meter"` profile is a private bindings setting read at configuration
+load, not a service or live toggle. It requires a dedicated heater relay and
+watt sensor, an explicitly enabled shared AC fallback, and no aggregate stop
+policy. Keep the legacy bindings to allow rollback. The meter must measure the
+heater alone over a path independent of BLUETTI; distinct entity IDs alone
+cannot establish that. Selecting this profile does not unpark the heater.
+
+In this profile, BLUETTI input and output watts are ignored. Fresh battery
+percentage above 40%, available AC On, and a fresh dedicated meter report
+are required. The 75-second isolated battery-dropout grace retains its other
+running-heat and line-voltage conditions and uses positive dedicated heater draw
+instead of BLUETTI output watts.
+
+The guard requests native Off first, then uses the dedicated relay if needed.
+A fresh, post-action dedicated reading below the existing 100 W threshold
+is required for load confirmation. If dedicated isolation remains unverified
+within the bounded stop windows, the guard tries BLUETTI AC Off once and latches
+manual recovery. A reported BLUETTI Off alone never proves that the heater
+stopped. If the Shelly loses power or communications, the cutoff remains
+unverified, and the operator must check locally. A late low report confirms
+low heater draw, not the state of other loads on shared AC. A restart retains
+the latch and does not rely on historical cutoff proof. Shared AC is never
+automatically turned back on. Verify actual reporting cadence and recovery
+behavior with supervised, load-safe commissioning before live use.
