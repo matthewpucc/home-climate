@@ -681,7 +681,7 @@ class HeaterPowerStatus(ControllerEntity):
                  "heater_meter_issue", "heater_meter_raw_issue", "heater_meter_silence_expected",
                  "heater_meter_expectation", "diagnostic_issues", "shutdown_fault", "restore_approval_pending",
                  "auxiliary_manual", "manual_override", "shutdown_evidence", "shutdown_contradicted",
-                 "heater_meter_evidence", "supply_evidence",
+                 "heater_meter_evidence", "supply_evidence", "supply_profile",
                  "shutdown_active", "shutdown_stage", "shutdown_confirmation", "aggregate_stop", "wall_power_budget",
                  "emergency_ac_enabled", "emergency_ac_latched", "emergency_ac_status",
             "emergency_ac_attempts", "emergency_ac_inflight", "emergency_notification_error", "manual_recovery_required",

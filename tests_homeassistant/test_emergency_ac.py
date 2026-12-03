@@ -114,6 +114,28 @@ class EmergencyACGuardTests(unittest.IsolatedAsyncioTestCase):
         if state == "off":
             self.hass.states.async_set(BASE.heater, "unavailable")
 
+    async def test_shelly_profile_does_not_treat_cloud_off_as_heater_stop(self):
+        meter = "sensor.shelly_fixture_watts"
+        bindings = replace(BASE, supply_profile="shelly_meter", heater_current=None,
+                           heater_power=meter, ac_output_switch=SHARED_AC,
+                           emergency_ac_switch=SHARED_AC, emergency_ac_fallback_enabled=True)
+        self.hass.states.async_remove(BASE.output_power)
+        self.hass.states.async_set(meter, "1", {"unit_of_measurement": "W"})
+        guard = await self.start(bindings)
+        self.assertIsNone(guard._reading.issue)
+        self.ignore_climate = self.ignore_dedicated = True
+        self.hass.states.async_set(BASE.heater, "heat", {"hvac_action": "heating"})
+        self.hass.states.async_set(meter, "1250", {"unit_of_measurement": "W"})
+        await self.trip()
+        self.assertEqual(self.hass.states.get(SHARED_AC).state, "off")
+        self.assertEqual(guard.diagnostics["emergency_ac_status"], "unconfirmed")
+        self.assertFalse(guard.shutdown_confirmed)
+        self.hass.states.async_set(meter, "1", {"unit_of_measurement": "W"})
+        await self.hass.async_block_till_done()
+        self.assertTrue(guard.shutdown_confirmed)
+        self.assertEqual(guard.diagnostics["emergency_ac_status"], "heater_load_stopped")
+        self.assertTrue(guard.blocked)
+
     def direct_bindings(self, *, enabled=True, current=None):
         return replace(BASE, heater_switch=None, heater_current=current,
                        emergency_ac_switch=SHARED_AC,

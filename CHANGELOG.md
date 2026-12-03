@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.42
+
+- Add an opt-in Shelly meter profile for auxiliary heater load evidence while preserving BLUETTI battery reserve and a one-shot shared AC cutoff. Keep the default profile and auxiliary parking settings unchanged.
+
 ## 0.9.41
 
 - Add an opt-in auxiliary maintenance mode for a dedicated heater outlet. Prevent auxiliary heat, fan-only and relay restoration while retaining existing shutdown and guard records. Keep unrelated heat pumps and purifiers operating.
