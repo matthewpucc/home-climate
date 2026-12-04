@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.44
+
+- Fix explicitly approved Shelly relay recovery when an isolated outlet stops reporting watts. Require fresh battery and AC On reports before restoring, and fresh native Off and low dedicated watts afterward. Normal heater starts, the battery reserve, and the shared AC fallback are unchanged.
+
 ## 0.9.43
 
 - Recognize fresh, device-confirmed Shelly relay isolation when wattage reports stop. Preserve the shared AC fallback when relay isolation is unverified or fresh watts show continued load.
