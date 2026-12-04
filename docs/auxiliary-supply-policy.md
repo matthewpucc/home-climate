@@ -126,7 +126,11 @@ instead of BLUETTI output watts.
 
 The guard requests native Off first, then uses the dedicated relay if needed.
 A fresh, post-action dedicated reading below the existing 100 W threshold
-is required for load confirmation. If dedicated isolation remains unverified
+is required for load confirmation. If the dedicated relay opens and its meter
+stops reporting, fresh device-confirmed relay Off is isolation, not a 0 W
+measurement. Home Assistant's cached Off and an accepted command are not
+enough. A fresh post-cut report of 100 W or more contradicts isolation.
+If dedicated isolation remains unverified
 within the bounded stop windows, the guard tries BLUETTI AC Off once and latches
 manual recovery. A reported BLUETTI Off alone never proves that the heater
 stopped. If the Shelly loses power or communications, the cutoff remains
