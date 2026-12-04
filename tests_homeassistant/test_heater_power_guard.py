@@ -982,6 +982,101 @@ class NativeHeaterWattTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.guard.diagnostics["latched"])
         self.assertNotIn("turn_on", [call[1] for call in self.calls])
 
+    async def setup_approved_shelly_cut(self):
+        self.b = replace(self.b, supply_profile="shelly_meter",
+                         emergency_ac_fallback_enabled=True, emergency_ac_switch=self.b.ac_output_switch,
+                         aggregate_stop_confirmation=None)
+        self.guard = power.HeaterPowerGuard(
+            self.hass, self.b, live=True, entry_id="shelly-recovery-fixture",
+            notify=lambda: None, wall_clock=lambda: self.wall, clock=lambda: self.wall - self.origin)
+        self.guard.recovery_controller_off = lambda: True
+        self.put(self.b.heater_switch, "off")
+        self.put(self.b.heater, "unavailable")
+        self.put(self.b.heater_power, "unavailable", {"unit_of_measurement": "W"})
+        saved = {**self.store_claim(owned=True), "manual_recovery_required": True, "shutdown_fault": True}
+        self.store = Mock(async_load=AsyncMock(return_value=saved), async_save=AsyncMock())
+        with patch("homeassistant.helpers.storage.Store", return_value=self.store):
+            await self.guard.async_load()
+        # Simulate the guard's post-reload Off dispatch and its direct read.
+        self.guard._cut_request_wall = self.origin + .1
+        self.wall = self.origin + 1
+        self.put(self.b.heater_switch, "off", force=True)
+        # Same ordinary integration state as a cloud switch: no device_report.
+        self.hass.states.async_set(self.b.ac_output_switch, "on", {}, timestamp=self.wall, force_update=True)
+        self.guard._observe()
+        self.assertTrue(self.guard.power_cut_confirmed)
+        self.calls.clear()
+
+    async def test_approved_shelly_recovery_boots_without_off_state_watts(self):
+        await self.setup_approved_shelly_cut()
+        self.assertIsNotNone(self.guard._external_power().issue)
+
+        async def observe_during_boot(call):
+            await self.handle(call)
+            self.guard._observe()
+            self.assertTrue(self.guard.blocked)
+
+        async def report_after_native_off(call):
+            await self.handle(call)
+            self.wall += .003  # The fake native and meter reports already arrived.
+
+        self.hass.services.async_register("switch", "turn_on", observe_during_boot)
+        self.hass.services.async_register("climate", "set_hvac_mode", report_after_native_off)
+        self.assertTrue(await self.guard.async_approve_restore(confirm=True))
+        await self.refresh(1, omit=(self.b.heater_power, self.b.heater_switch))
+        self.assertEqual(self.calls, [])
+        await self.refresh(61, omit=(self.b.heater_power, self.b.heater_switch))
+        self.assertEqual([call[:2] for call in self.calls], [
+            ("switch", "turn_on"), ("climate", "set_hvac_mode")])
+        self.assertEqual(self.hass.states.get(self.b.heater).state, "off")
+        self.assertFalse(self.guard.blocked)
+
+    async def test_approved_shelly_without_post_restore_watts_recuts(self):
+        await self.setup_approved_shelly_cut()
+        self.report_meter_after_off = False
+        self.assertTrue(await self.guard.async_approve_restore(confirm=True))
+        await self.refresh(1, omit=(self.b.heater_power, self.b.heater_switch))
+        await self.refresh(61, omit=(self.b.heater_power, self.b.heater_switch))
+        self.assertEqual([call[:2] for call in self.calls], [
+            ("switch", "turn_on"), ("climate", "set_hvac_mode"), ("switch", "turn_off")])
+        self.assertEqual(self.calls[-1][2]["entity_id"], self.b.heater_switch)
+        self.assertTrue(self.guard.blocked)
+
+    async def test_approved_shelly_rejects_stale_ac_even_with_fresh_battery_and_relay(self):
+        await self.setup_approved_shelly_cut()
+        self.hass.states.async_set(self.b.ac_output_switch, "on", {},
+                                  timestamp=self.wall - power.TELEMETRY_MAX_AGE_SECONDS - 1, force_update=True)
+        with self.assertRaisesRegex(RuntimeError, "verified supply"):
+            await self.guard.async_approve_restore(confirm=True)
+        self.assertTrue(self.guard.blocked)
+        self.assertEqual(self.calls, [])
+
+    async def test_approved_shelly_rejects_contradictory_watts_before_dispatch(self):
+        await self.setup_approved_shelly_cut()
+        self.assertTrue(await self.guard.async_approve_restore(confirm=True))
+        await self.refresh(1, omit=(self.b.heater_power, self.b.heater_switch))
+        self.wall = self.origin + 61
+        self.put(self.b.heater_power, 800, {"unit_of_measurement": "W"}, force=True)
+        await self.refresh(61, omit=(self.b.heater_power, self.b.heater_switch))
+        self.assertTrue(self.guard.blocked)
+        self.assertNotIn(("switch", "turn_on"), [call[:2] for call in self.calls])
+
+    async def test_approved_shelly_low_battery_during_boot_recuts(self):
+        await self.setup_approved_shelly_cut()
+
+        async def lose_reserve(call):
+            await self.handle(call)
+            self.put(self.b.battery, 40, {"unit_of_measurement": "%"}, force=True)
+            self.guard._observe()
+
+        self.hass.services.async_register("switch", "turn_on", lose_reserve)
+        self.assertTrue(await self.guard.async_approve_restore(confirm=True))
+        await self.refresh(1, omit=(self.b.heater_power, self.b.heater_switch))
+        await self.refresh(61, omit=(self.b.heater_power, self.b.heater_switch))
+        self.assertEqual(self.hass.states.get(self.b.heater_switch).state, "off")
+        self.assertEqual([call[:2] for call in self.calls], [("switch", "turn_on"), ("switch", "turn_off")])
+        self.assertTrue(self.guard.blocked)
+
     async def test_relay_off_with_expired_meter_does_not_automatically_restore(self):
         self.put(self.b.heater_switch, "off")
         await self.start(saved=self.store_claim(owned=True))

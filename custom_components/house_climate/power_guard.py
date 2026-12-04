@@ -143,7 +143,7 @@ def _uses_shelly(bindings):
     return getattr(bindings, "supply_profile", "bluetti_output") == "shelly_meter"
 
 
-def _corroborated_ac(states, bindings, now, *, output_valid):
+def _corroborated_ac(states, bindings, now, *, output_valid, isolated_recovery=False):
     """Read AC intent with independent, current supply telemetry.
 
     An unchanged event-driven switch need not manufacture a new report. Its
@@ -175,6 +175,12 @@ def _corroborated_ac(states, bindings, now, *, output_valid):
         return physical, physical_stamp, "device_report"
     if value == "off":
         return value, stamp, "reported_off"
+    if isolated_recovery and not output_valid:
+        # Only the explicit relay-restoration path may use a fresh AC On
+        # report without watts. It is not proof of physical output or load.
+        if 0 <= now - stamp <= TELEMETRY_MAX_AGE_SECONDS:
+            return value, stamp, "recent_ac_report"
+        return None, None, "unverified"
     if not output_valid:
         return None, None, "unverified"
     # Zero watts is inconclusive before startup, not proof that AC is Off.
@@ -183,7 +189,8 @@ def _corroborated_ac(states, bindings, now, *, output_valid):
     return value, _timestamp(evidence_report), "dedicated_meter_report" if shelly else "corroborating_reports"
 
 
-def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=True):
+def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=True,
+                   isolated_recovery=False):
     """Eligibility uses corroborating supply signals, with no watt ceilings."""
     now = time.time() if now is None else now
     values, missing, advisory, meter_issues = {}, [], [], []
@@ -196,9 +203,10 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
         ("heater_w", bindings.heater_power, {"W": 1, "kW": 1000}, TELEMETRY_MAX_AGE_SECONDS, meter_issues),
     )
     shelly = _uses_shelly(bindings)
+    isolated_recovery = shelly and isolated_recovery and not include_meter
     for key, entity, units, age, errors in specs:
         if (shelly and key in {"output_w", "input_w"}
-                or not include_meter and not shelly and key in {"heater_a", "heater_w"}):
+                or not include_meter and (not shelly or isolated_recovery) and key in {"heater_a", "heater_w"}):
             continue
         if entity is None and key in {"heater_a", "heater_w"}:
             continue
@@ -219,7 +227,8 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
             advisory.append(str(exc))
     values["voltage_v"] = min(phases) if len(phases) == 2 else None
     ac, stamp, evidence = _corroborated_ac(states, bindings, now,
-        output_valid=("heater_w" if shelly else "output_w") in values and "battery_percent" in values)
+        output_valid=("heater_w" if shelly else "output_w") in values and "battery_percent" in values,
+        isolated_recovery=isolated_recovery and "battery_percent" in values)
     values.update(ac_enabled=(ac == "on" if ac is not None else None), supply_reported_at=stamp,
                   supply_evidence=evidence, diagnostic_issues=tuple(advisory),
                   meter_issue=("; ".join(meter_issues) or None) if include_meter else None)
@@ -228,7 +237,10 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
         values.pop("heater_a", None)
     if ac is None:
         source = "dedicated heater meter" if shelly else "output telemetry"
-        missing.append(f"AC output requires an available On report corroborated by current battery and {source}")
+        if isolated_recovery:
+            missing.append("Approved relay recovery requires a fresh AC output On report and current battery")
+        else:
+            missing.append(f"AC output requires an available On report corroborated by current battery and {source}")
     if shelly and meter_issues:
         missing.extend(meter_issues)
     battery = values.get("battery_percent")
@@ -334,6 +346,7 @@ class HeaterPowerGuard:
         self._last_observation_wall = None
         self._restore_interrupted = False
         self._restore_on_requested = False
+        self._approved_shelly_restore_after = None
         self._restore_deadline = None
         self._save_retry_at = 0.0
         self._last_diagnostics = None
@@ -456,13 +469,28 @@ class HeaterPowerGuard:
         self._isolation_revision += 1
         return True
 
-    def _external_power(self):
+    def _external_power(self, *, isolated_recovery=False):
         """Read reserve/supply eligibility without inventing an absent heater value."""
-        reading = evaluate_power(self._states(), self.bindings, self._wall_clock(), include_meter=False)
+        reading = evaluate_power(self._states(), self.bindings, self._wall_clock(), include_meter=False,
+                                 isolated_recovery=isolated_recovery)
         if self._soc_loss_started is not None and not reading.issue:
             return replace(reading, issue="Battery percentage recovery not yet verified",
                            battery_percent=None, telemetry_missing=True)
         return reading
+
+    def _approved_recovery_supply(self):
+        return self._external_power(isolated_recovery=(
+            self._restore_approved_until is not None and not self.commissioning_active))
+
+    def _approved_shelly_boot_safe(self):
+        after = self._approved_shelly_restore_after
+        return (after is not None and self.live and self._restore_authorized()
+                and self._restore_deadline is not None and time.monotonic() < self._restore_deadline
+                and not self._restore_interrupted and not self._manual_recovery_required
+                and not self._closing and not self._closed and not self._emergency_ac_latched
+                and self._recovery_controller_stopped()
+                and self._approved_recovery_supply().safe_to_rearm
+                and self._heater_meter_stopped(after=after) is not False)
 
     def _isolated_recovery_reading(self):
         if (not self._heater_meter_configured or not self._observe_isolation(self._wall_clock())
@@ -474,7 +502,7 @@ class HeaterPowerGuard:
         # supplies the separate isolation evidence.
         if self._heater_meter_stopped(after=self._isolation_report) is False:
             return None
-        return self._external_power()
+        return self._approved_recovery_supply()
 
     @property
     def _emergency_enabled(self):
@@ -832,7 +860,8 @@ class HeaterPowerGuard:
                     and not self._compensation_pending and not self._invalid_positive
                     and not self._persistence_error and not self.pending_external_jobs()
                     and self._heater_meter_stopped() is not False
-                    and self._external_power().safe_to_rearm)
+                    and (self._approved_shelly_boot_safe() if self._approved_shelly_restore_after is not None
+                         else self._external_power().safe_to_rearm))
 
     @property
     def shutdown_confirmed(self):
@@ -2386,7 +2415,7 @@ class HeaterPowerGuard:
         def ready():
             barrier = max(self._retained_cut_claim_after or 0, self._cut_request_wall or 0)
             value, stamp = _device_feedback(self._state(self.bindings.heater_switch), self._wall_clock(), after=barrier)
-            return (value == "off" and self._external_power().safe_to_rearm
+            return (value == "off" and self._external_power(isolated_recovery=True).safe_to_rearm
                     and self._heater_meter_stopped(after=barrier) is not False
                     and self._recovery_controller_stopped() and not self.pending_external_jobs()
                     and not self._service_tasks and not self._positive_tasks
@@ -2642,6 +2671,19 @@ class HeaterPowerGuard:
             self._reason = "Dyson is under persistent manual control; automated reserve cutoff is suspended"
             self._safe_since = None
             self._restore_approved_until = None
+            self._publish()
+            return
+        if self._approved_shelly_restore_after is not None:
+            # Meter silence is expected only during this bounded startup
+            # window. Never mark the guard ready on this provisional supply.
+            self._blocked = True
+            if self._approved_shelly_boot_safe():
+                self._reason = "Restoring heater power; waiting for fresh native Off and low watts"
+            else:
+                self._restore_interrupted = self._manual_recovery_required = True
+                self._restore_approved_until = None
+                self._reason = "Heater restoration evidence lost; relay will be cut again"
+                self._save()
             self._publish()
             return
         if soc_retaining and self._soc_grace_deadline is not None:
@@ -2960,7 +3002,8 @@ class HeaterPowerGuard:
                 return False
             if self._restoring and (self._restore_interrupted or self._closing
                     or self._manual_recovery_required or not self._switch_observed("on")
-                    or self._external_power().issue):
+                    or (not self._approved_shelly_boot_safe() if self._approved_shelly_restore_after is not None
+                        else self._external_power().issue)):
                 task.cancel()
                 return False
             if self._heater_off(fresh=True) and (watch is None or watch.get("off_clock") is not None):
@@ -3178,6 +3221,7 @@ class HeaterPowerGuard:
         generation = (self._isolation_revision, self._binding_identity(), self._cut_owned)
         commissioning = self.commissioning_active
         staged = commissioning and self._heater_meter()[3] == "power"
+        approved_shelly = _uses_shelly(self.bindings) and not commissioning
         if commissioning:
             self._commissioning.update(status="restoring",
                 reason="One bounded restoration attempt; fresh Off and low load required")
@@ -3219,6 +3263,8 @@ class HeaterPowerGuard:
                 remaining = COMMISSIONING_MAX_SECONDS - (self._clock() - self._commissioning_started_clock)
                 deadline = min(deadline, time.monotonic() + max(0, remaining))
             self._restore_deadline = deadline
+            if approved_shelly:
+                self._approved_shelly_restore_after = requested
             on_attempted = True
             self._restore_on_requested = True
             if staged:
@@ -3244,7 +3290,8 @@ class HeaterPowerGuard:
                         or generation != (self._isolation_revision, self._binding_identity(), self._cut_owned)
                         or not self._switch_observed("off")
                         or self._heater_meter_stopped(after=self._isolation_report) is False
-                        or not self._external_power().safe_to_rearm
+                        or not self._approved_recovery_supply().safe_to_rearm
+                        or (approved_shelly and not self._approved_shelly_boot_safe())
                         or (commissioning and (self._commissioning_expired()
                             or not self._commissioning_external_trusted()
                             or not self._commissioning_controller_stopped()))):
@@ -3256,7 +3303,8 @@ class HeaterPowerGuard:
                 return
             while (not self._switch_observed("on", after=requested)
                    and not self._closing and time.monotonic() < deadline):
-                if (not self._restore_authorized() or self._external_power().issue or self._restore_interrupted
+                if (not self._restore_authorized() or self._restore_interrupted
+                        or (not self._approved_shelly_boot_safe() if approved_shelly else self._external_power().issue)
                         or self._manual_recovery_required or not self._supervised_restore_check()):
                     return
                 await asyncio.sleep(min(.1, RESTORE_ACK_SECONDS / 5))
@@ -3292,7 +3340,8 @@ class HeaterPowerGuard:
                         and not self._service_tasks and not self._positive_tasks and not self._compensation_pending
                         and not self.pending_external_jobs()
                         and self._switch_observed("on", after=requested)
-                        and (not staged or self._heater_off(fresh=True))
+                        and (not (staged or approved_shelly) or self._heater_off(fresh=True))
+                        and (not approved_shelly or self._approved_shelly_boot_safe())
                         and (not require_meter or self._heater_meter_stopped() is True)):
                     self._reading = reading
                     self._clear()
@@ -3316,6 +3365,7 @@ class HeaterPowerGuard:
                 self._save()
             self._restoring = False
             self._restore_on_requested = False
+            self._approved_shelly_restore_after = None
             self._restore_deadline = None
             self._supervised_restore = None
             self._publish()
