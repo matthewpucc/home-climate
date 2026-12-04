@@ -53,6 +53,15 @@ class ShellyCutoffTests(unittest.IsolatedAsyncioTestCase):
         clock = fixture.Clock()
         hass = fixture.FakeHass(clock)
         hass.ignore_climate = True
+        original_call = hass.services.async_call
+
+        async def fail_dedicated_cut(domain, service, data, **kwargs):
+            if (domain, service, data["entity_id"]) == ("switch", "turn_off", B.heater_switch):
+                hass.calls.append((domain, service, data))
+                return  # No physical relay update: the cut did not take.
+            return await original_call(domain, service, data, **kwargs)
+
+        hass.services.async_call = fail_dedicated_cut
         guard = power.HeaterPowerGuard(hass, profile(), live=True, entry_id="shelly",
                                         notify=lambda: None, wall_clock=lambda: clock.wall)
         hass.set(B.heater, "heat", {"hvac_action": "heating"})

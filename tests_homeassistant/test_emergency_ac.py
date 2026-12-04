@@ -136,6 +136,81 @@ class EmergencyACGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guard.diagnostics["emergency_ac_status"], "heater_load_stopped")
         self.assertTrue(guard.blocked)
 
+    async def shelly_cutoff_fixture(self, device_state, *, post_cut_watts=None, followup=False):
+        meter = "sensor.shelly_fixture_watts"
+        bindings = replace(BASE, supply_profile="shelly_meter", heater_current=None,
+                           heater_power=meter, ac_output_switch=SHARED_AC,
+                           emergency_ac_switch=SHARED_AC, emergency_ac_fallback_enabled=True)
+        self.hass.states.async_remove(BASE.output_power)
+        self.hass.states.async_set(meter, "1", {"unit_of_measurement": "W"})
+        guard = await self.start(bindings)
+
+        async def read_relay(entity):
+            self.assertEqual(entity, BASE.heater_switch)
+            self.assertEqual(self.hass.states.get(entity).state, "off")
+            if post_cut_watts is not None:
+                self.hass.states.async_set(meter, str(post_cut_watts), {"unit_of_measurement": "W"}, force_update=True)
+            return device_state
+
+        guard.async_read_recovery_feedback = AsyncMock(side_effect=read_relay)
+        self.ignore_climate = True
+        self.hass.states.async_set(BASE.heater, "heat", {"hvac_action": "heating"})
+        self.hass.states.async_set(meter, "1250", {"unit_of_measurement": "W"})
+        last_report = self.hass.states.get(meter).last_reported
+        if followup:
+            await guard._followup_shed()
+            await self.hass.async_block_till_done()
+        else:
+            await self.trip()
+        self.assertEqual(self.hass.states.get(BASE.heater_switch).state, "off")
+        if post_cut_watts is None:
+            self.assertEqual(self.hass.states.get(meter).last_reported, last_report)
+        guard.async_read_recovery_feedback.assert_awaited()
+        return guard
+
+    async def test_shelly_confirmed_relay_off_with_silent_watts_does_not_cut_shared_ac(self):
+        guard = await self.shelly_cutoff_fixture("off")
+        self.assertEqual(len(self.switch_calls(BASE.heater_switch)), 1)
+        self.assertFalse(self.switch_calls(SHARED_AC))
+        self.assertTrue(guard.power_cut_confirmed)
+        self.assertTrue(guard.shutdown_confirmed)
+        self.assertEqual(guard.diagnostics["shutdown_evidence"], "dedicated_relay_isolated")
+        self.assertFalse(guard.diagnostics["electrical_stop_confirmed"])
+        self.assertTrue(guard.diagnostics["manual_recovery_required"])
+        self.assertTrue(guard.blocked)
+
+    async def test_shelly_followup_cut_uses_same_relay_proof(self):
+        guard = await self.shelly_cutoff_fixture("off", followup=True)
+        self.assertTrue(guard.power_cut_confirmed)
+        self.assertEqual(guard.diagnostics["shutdown_confirmation"], "dedicated_cutoff")
+        self.assertFalse(self.switch_calls(SHARED_AC))
+
+    async def test_shelly_cached_off_without_device_proof_still_cuts_shared_ac(self):
+        guard = await self.shelly_cutoff_fixture(None)
+        self.assertEqual(len(self.switch_calls(SHARED_AC)), 1)
+        self.assertFalse(guard.shutdown_confirmed)
+
+    async def test_shelly_device_off_with_fresh_high_watts_still_cuts_shared_ac(self):
+        guard = await self.shelly_cutoff_fixture("off", post_cut_watts=1250)
+        self.assertEqual(len(self.switch_calls(SHARED_AC)), 1)
+        self.assertFalse(guard.shutdown_confirmed)
+
+    async def test_shelly_late_high_watts_revokes_relay_isolation(self):
+        guard = await self.shelly_cutoff_fixture("off")
+        self.assertTrue(guard.power_cut_confirmed)
+        self.hass.states.async_set(guard.bindings.heater_power, "900", {"unit_of_measurement": "W"})
+        await self.hass.async_block_till_done()
+        self.assertFalse(guard.power_cut_confirmed)
+        self.assertEqual(len(self.switch_calls(SHARED_AC)), 1)
+        self.assertTrue(guard.blocked)
+
+    async def test_shelly_confirmed_off_with_fresh_low_watts_confirms_measured_stop(self):
+        guard = await self.shelly_cutoff_fixture("off", post_cut_watts=1)
+        self.assertTrue(guard.shutdown_confirmed)
+        self.assertEqual(guard.diagnostics["shutdown_evidence"], "corroborated_off")
+        self.assertTrue(guard.diagnostics["electrical_stop_confirmed"])
+        self.assertFalse(self.switch_calls(SHARED_AC))
+
     def direct_bindings(self, *, enabled=True, current=None):
         return replace(BASE, heater_switch=None, heater_current=current,
                        emergency_ac_switch=SHARED_AC,

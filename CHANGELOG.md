@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.43
+
+- Recognize fresh, device-confirmed Shelly relay isolation when wattage reports stop. Preserve the shared AC fallback when relay isolation is unverified or fresh watts show continued load.
+
 ## 0.9.42
 
 - Add an opt-in Shelly meter profile for auxiliary heater load evidence while preserving BLUETTI battery reserve and a one-shot shared AC cutoff. Keep the default profile and auxiliary parking settings unchanged.

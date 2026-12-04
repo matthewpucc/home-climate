@@ -787,8 +787,7 @@ class HeaterPowerGuard:
         if _uses_shelly(self.bindings):
             if self._emergency_ac_latched:
                 return self._emergency_cut_observed()
-            return (self._cut_request_wall is not None and self._switch_cut_observed()
-                    and self._heater_meter_stopped(after=self._cut_request_wall) is True)
+            return self._shelly_relay_cut_observed()
         return ((self._switch_cut_observed()
                  and self._heater_meter_stopped(after=self._cut_request_wall) is not False)
                 or self._emergency_cut_observed())
@@ -864,6 +863,16 @@ class HeaterPowerGuard:
         # Physical isolation and restoration ownership are independent. A user's
         # manual Off is valid isolation proof but never a right to turn it On.
         return self._switch_observed("off", after=self._cut_request_wall)
+
+    def _shelly_relay_cut_observed(self):
+        """Physical relay feedback proves isolation, not a watt measurement."""
+        boundary = self._cut_request_wall
+        if boundary is None:
+            return False
+        now = self._wall_clock()
+        relay, stamp = _device_feedback(self._state(self.bindings.heater_switch), now, after=boundary)
+        return (relay == "off" and stamp <= now
+                and self._heater_meter_stopped(after=boundary) is not False)
 
     def _wall_diagnostics(self):
         return {"enforced_sources": [], "qualified_sources": [], "pending_sources": [], "sources": {
@@ -956,6 +965,9 @@ class HeaterPowerGuard:
         if self._shutdown_contradicted:
             return "contradictory"
         if self.power_cut_confirmed:
+            if (_uses_shelly(self.bindings) and not self._emergency_ac_latched
+                    and self._heater_meter_stopped(after=self._cut_request_wall) is not True):
+                return "dedicated_relay_isolated"
             return "corroborated_off"
         if self._heater_off(fresh=True):
             if self._heater_meter_stopped() is True:
@@ -1052,6 +1064,11 @@ class HeaterPowerGuard:
             or self._off_boundary() is not None or self._wall_observed_off_wall is not None
             or self._service_tasks or self._positive_tasks or self._compensation_pending
             or (self._action_task is not None and not self._action_task.done()))
+        electrical_boundary = self._off_boundary()
+        if _uses_shelly(self.bindings):
+            electrical_boundary = max((stamp for stamp in (
+                electrical_boundary, self._cut_request_wall, self._emergency_ac_request_wall)
+                if stamp is not None), default=None)
         snapshot_until = self.soc_grace_until
         remaining = max(0, snapshot_until - self._clock()) if snapshot_until is not None else None
         return {"blocked": blocked, "reason": self._reason,
@@ -1066,7 +1083,8 @@ class HeaterPowerGuard:
                 "heater_current_configured": self.bindings.heater_current is not None,
                 "heater_power_configured": getattr(self.bindings, "heater_power", None) is not None,
                 "heater_meter_kind": self._heater_meter()[3],
-                "electrical_stop_confirmed": shutdown_active and self._heater_meter_stopped() is True,
+                "electrical_stop_confirmed": shutdown_active and self._heater_meter_stopped(
+                    after=electrical_boundary) is True,
                 "shutdown_evidence": self._shutdown_evidence(),
                 "shutdown_contradicted": self._shutdown_contradicted,
                 "manual_override": self.manual_control,
@@ -3004,6 +3022,9 @@ class HeaterPowerGuard:
             await self._shed()
         elif not await self._cut_switch():
             await self._cut_emergency_ac()
+        elif _uses_shelly(self.bindings):
+            self._shutdown_confirmation = "dedicated_cutoff"
+            self._publish()
 
     async def _cut_switch(self, *, force=False):
         if not self.live or self.bindings.heater_switch is None:
@@ -3047,11 +3068,20 @@ class HeaterPowerGuard:
                 self._save()
         self._publish()
         self._manual_power_seen = False
+        if shelly and not self._closed and not self.power_cut_confirmed:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                # Matter does not expose timestamped physical feedback in the
+                # ordinary HA state. Read OnOff directly; never accept cache.
+                try:
+                    async with asyncio.timeout(remaining):
+                        await self._refresh_recovery_feedback()
+                except TimeoutError:
+                    pass
+                finally:
+                    self._cutting = False
         self._cutting = False
         self._observe_isolation(self._wall_clock())
-        if shelly:
-            while not self._closed and not self.power_cut_confirmed and time.monotonic() < deadline:
-                await asyncio.sleep(min(.1, SERVICE_TIMEOUT_SECONDS / 5))
         return self.power_cut_confirmed
 
     async def _cut_emergency_ac(self):
