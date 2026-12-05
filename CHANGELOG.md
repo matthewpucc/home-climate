@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add an opt-in, administrator-only [read-only thermal history MCP tool](docs/thermal-history.md#optional-read-only-mcp-tool), with bounded access to the current Home Climate entry and no equipment operations.
+
 ## 0.9.44
 
 - Fix explicitly approved Shelly relay recovery when an isolated outlet stops reporting watts. Require fresh battery and AC On reports before restoring, and fresh native Off and low dedicated watts afterward. Normal heater starts, the battery reserve, and the shared AC fallback are unchanged.
