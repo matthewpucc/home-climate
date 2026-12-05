@@ -67,16 +67,16 @@ class PowerBindings:
     supply_profile: str = "bluetti_output"
 
     def __post_init__(self):
-        if self.supply_profile not in ("bluetti_output", "shelly_meter", "wall_shelly"):
-            raise BindingsError("power.supply_profile must be bluetti_output, shelly_meter, or wall_shelly")
-        if self.wall_shelly and (
+        if self.supply_profile not in ("bluetti_output", "shelly_meter", "wall_relay"):
+            raise BindingsError("power.supply_profile must be bluetti_output, shelly_meter, or wall_relay")
+        if self.wall_relay and (
                 not self.heater_switch or not self.heater_power
                 or any(getattr(self, role) is not None for role in (
                     "battery", "input_power", "output_power", "heater_current",
                     "circuit_power", "wall_phase_a_voltage", "wall_phase_b_voltage",
                     "ac_output_switch", "emergency_ac_switch", "aggregate_stop_confirmation"))
                 or self.emergency_ac_fallback_enabled):
-            raise BindingsError("wall_shelly requires a dedicated relay and watt meter, with no battery or shared AC bindings")
+            raise BindingsError("wall_relay requires a dedicated relay and watt meter, with no battery or shared AC bindings")
         if self.supply_profile == "shelly_meter" and (
                 not self.heater_power or not self.heater_switch
                 or self.emergency_ac_fallback_enabled is not True or not self.emergency_ac_switch
@@ -101,7 +101,7 @@ class PowerBindings:
         values.pop("emergency_ac_fallback_enabled")
         values.pop("emergency_notify_service")
         for role, value in values.items():
-            if value is None and self.wall_shelly and role in WALL_UNBOUND_ROLES:
+            if value is None and self.wall_relay and role in WALL_UNBOUND_ROLES:
                 continue
             if value is None and role in {
                     "heater_switch", "heater_current", "heater_power", "emergency_ac_switch", "ac_output_switch"}:
@@ -121,8 +121,8 @@ class PowerBindings:
             raise BindingsError("A direct heater path requires power.emergency_ac_switch")
 
     @property
-    def wall_shelly(self):
-        return self.supply_profile == "wall_shelly"
+    def wall_relay(self):
+        return self.supply_profile == "wall_relay"
 
     @property
     def entity_ids(self):
@@ -136,7 +136,7 @@ class PowerBindings:
         result = asdict(self)
         if self.supply_profile == "bluetti_output":
             result.pop("supply_profile")
-        if self.wall_shelly:
+        if self.wall_relay:
             for role in WALL_UNBOUND_ROLES:
                 if result[role] is None:
                     result.pop(role)
@@ -278,9 +278,9 @@ class HouseBindings:
         _keys(raw["rooms"], ROOM_ROLES, "rooms")
         _keys(raw["fans"], FAN_ROLES, "fans", optional=OPTIONAL_FAN_ROLES)
         power_data = raw["power"]
-        wall = isinstance(power_data, dict) and power_data.get("supply_profile") == "wall_shelly"
+        wall = isinstance(power_data, dict) and power_data.get("supply_profile") == "wall_relay"
         if wall:
-            _keys(power_data, WALL_POWER_ROLES, "power (wall_shelly)",
+            _keys(power_data, WALL_POWER_ROLES, "power (wall_relay)",
                   optional={"emergency_notify_service"})
         else:
             _keys(power_data, POWER_ROLES, "power",

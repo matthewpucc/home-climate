@@ -141,8 +141,8 @@ def _device_feedback(state, now, *, after=None):
     return device_feedback(state, now, after=after)
 
 
-def _uses_shelly(bindings):
-    return getattr(bindings, "supply_profile", "bluetti_output") in ("shelly_meter", "wall_shelly")
+def _uses_dedicated_meter(bindings):
+    return getattr(bindings, "supply_profile", "bluetti_output") in ("shelly_meter", "wall_relay")
 
 
 def _corroborated_ac(states, bindings, now, *, output_valid, isolated_recovery=False):
@@ -186,9 +186,9 @@ def _corroborated_ac(states, bindings, now, *, output_valid, isolated_recovery=F
     if not output_valid:
         return None, None, "unverified"
     # Zero watts is inconclusive before startup, not proof that AC is Off.
-    shelly = _uses_shelly(bindings)
-    _, _, evidence_report = _state_parts(states.get(bindings.heater_power if shelly else bindings.output_power))
-    return value, _timestamp(evidence_report), "dedicated_meter_report" if shelly else "corroborating_reports"
+    dedicated_meter = _uses_dedicated_meter(bindings)
+    _, _, evidence_report = _state_parts(states.get(bindings.heater_power if dedicated_meter else bindings.output_power))
+    return value, _timestamp(evidence_report), "dedicated_meter_report" if dedicated_meter else "corroborating_reports"
 
 
 def _evaluate_wall_power(states, bindings, now):
@@ -230,7 +230,7 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
                    isolated_recovery=False):
     """Eligibility uses corroborating supply signals, with no watt ceilings."""
     now = time.time() if now is None else now
-    if bindings.wall_shelly:
+    if bindings.wall_relay:
         return _evaluate_wall_power(states, bindings, now)
     values, missing, advisory, meter_issues = {}, [], [], []
     specs = (
@@ -241,11 +241,11 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
         ("heater_a", bindings.heater_current, {"A": 1, "mA": .001}, TELEMETRY_MAX_AGE_SECONDS, meter_issues),
         ("heater_w", bindings.heater_power, {"W": 1, "kW": 1000}, TELEMETRY_MAX_AGE_SECONDS, meter_issues),
     )
-    shelly = _uses_shelly(bindings)
-    isolated_recovery = shelly and isolated_recovery and not include_meter
+    dedicated_meter = _uses_dedicated_meter(bindings)
+    isolated_recovery = dedicated_meter and isolated_recovery and not include_meter
     for key, entity, units, age, errors in specs:
-        if (shelly and key in {"output_w", "input_w"}
-                or not include_meter and (not shelly or isolated_recovery) and key in {"heater_a", "heater_w"}):
+        if (dedicated_meter and key in {"output_w", "input_w"}
+                or not include_meter and (not dedicated_meter or isolated_recovery) and key in {"heater_a", "heater_w"}):
             continue
         if entity is None and key in {"heater_a", "heater_w"}:
             continue
@@ -266,7 +266,7 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
             advisory.append(str(exc))
     values["voltage_v"] = min(phases) if len(phases) == 2 else None
     ac, stamp, evidence = _corroborated_ac(states, bindings, now,
-        output_valid=("heater_w" if shelly else "output_w") in values and "battery_percent" in values,
+        output_valid=("heater_w" if dedicated_meter else "output_w") in values and "battery_percent" in values,
         isolated_recovery=isolated_recovery and "battery_percent" in values)
     values.update(ac_enabled=(ac == "on" if ac is not None else None), supply_reported_at=stamp,
                   supply_evidence=evidence, diagnostic_issues=tuple(advisory),
@@ -275,12 +275,12 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
         values.pop("heater_w", None)
         values.pop("heater_a", None)
     if ac is None:
-        source = "dedicated heater meter" if shelly else "output telemetry"
+        source = "dedicated heater meter" if dedicated_meter else "output telemetry"
         if isolated_recovery:
             missing.append("Approved relay recovery requires a fresh AC output On report and current battery")
         else:
             missing.append(f"AC output requires an available On report corroborated by current battery and {source}")
-    if shelly and meter_issues:
+    if dedicated_meter and meter_issues:
         missing.extend(meter_issues)
     battery = values.get("battery_percent")
     if battery is not None and battery > 100:
@@ -304,7 +304,7 @@ class HeaterPowerGuard:
                                 "wall_phase_a_voltage", "wall_phase_b_voltage"))):
             entity = getattr(bindings, role, None)
             if entity is None and (role in ("heater_switch", "heater_current", "heater_power")
-                    or bindings.wall_shelly and role not in ("heater", "heater_switch", "heater_power")):
+                    or bindings.wall_relay and role not in ("heater", "heater_switch", "heater_power")):
                 continue
             if not isinstance(entity, str) or not entity.startswith(domain + "."):
                 raise ValueError(f"Invalid {role} power binding")
@@ -555,7 +555,7 @@ class HeaterPowerGuard:
 
     @property
     def dedicated_wall_shutdown_enabled(self):
-        return self.bindings.wall_shelly
+        return self.bindings.wall_relay
 
     @property
     def blocked(self):
@@ -631,7 +631,7 @@ class HeaterPowerGuard:
                 return _measurement(states, entity, units, now)
 
             output = (measured(self.bindings.heater_power, {"W": 1, "kW": 1000})
-                      if _uses_shelly(self.bindings) else measured(self.bindings.output_power, {"W": 1, "kW": 1000}))
+                      if _uses_dedicated_meter(self.bindings) else measured(self.bindings.output_power, {"W": 1, "kW": 1000}))
             ac, _, _ = _corroborated_ac(states, self.bindings, now, output_valid=output > 0)
             if ac != "on" or output <= 0:
                 return False
@@ -721,7 +721,7 @@ class HeaterPowerGuard:
                 self._soc_grace_snapshot_until = None
 
     def _soc_grace_reading(self, states, reading, now):
-        if self.bindings.wall_shelly:
+        if self.bindings.wall_relay:
             return reading, False
         """Qualify an isolated dropout, or hand the fault to normal shutdown."""
         if self._soc_grace_eligible is None:
@@ -858,10 +858,10 @@ class HeaterPowerGuard:
         if (self._identity_mismatch or self._positive_tasks or self._emergency_service_tasks
                 or self._compensation_pending or self._restoring):
             return False
-        if _uses_shelly(self.bindings):
+        if _uses_dedicated_meter(self.bindings):
             if self._emergency_ac_latched:
                 return self._emergency_cut_observed()
-            return self._shelly_relay_cut_observed()
+            return self._dedicated_relay_cut_observed()
         return ((self._switch_cut_observed()
                  and self._heater_meter_stopped(after=self._cut_request_wall) is not False)
                 or self._emergency_cut_observed())
@@ -916,12 +916,12 @@ class HeaterPowerGuard:
             return True
         if self._shutdown_contradicted:
             return False
-        if self._emergency_ac_latched and _uses_shelly(self.bindings):
+        if self._emergency_ac_latched and _uses_dedicated_meter(self.bindings):
             return False
         if self._off_boundary() is None and self._wall_observed_off_wall is None:
             return (self._passive_off_evidence() is not None
-                    if _uses_shelly(self.bindings) else self._heater_off())
-        if _uses_shelly(self.bindings) and self._heater_meter_stopped() is not True:
+                    if _uses_dedicated_meter(self.bindings) else self._heater_off())
+        if _uses_dedicated_meter(self.bindings) and self._heater_meter_stopped() is not True:
             return False
         if (self._off_boundary() is None and self._wall_observed_off_wall is not None
                 and self._heater_meter_configured
@@ -939,7 +939,7 @@ class HeaterPowerGuard:
         # manual Off is valid isolation proof but never a right to turn it On.
         return self._switch_observed("off", after=self._cut_request_wall)
 
-    def _shelly_relay_cut_observed(self):
+    def _dedicated_relay_cut_observed(self):
         """Physical relay feedback proves isolation, not a watt measurement."""
         boundary = self._cut_request_wall
         if boundary is None:
@@ -1040,7 +1040,7 @@ class HeaterPowerGuard:
         if self._shutdown_contradicted:
             return "contradictory"
         if self.power_cut_confirmed:
-            if (_uses_shelly(self.bindings) and not self._emergency_ac_latched
+            if (_uses_dedicated_meter(self.bindings) and not self._emergency_ac_latched
                     and self._heater_meter_stopped(after=self._cut_request_wall) is not True):
                 return "dedicated_relay_isolated"
             return "corroborated_off"
@@ -1070,7 +1070,7 @@ class HeaterPowerGuard:
 
     def _reserve_alert_observe(self, state, now):
         """Qualify notifications only; never grant or retain heat authorization."""
-        if self.bindings.wall_shelly:
+        if self.bindings.wall_relay:
             return
         value, stamp = self._soc_bound_value(state, now)
         if value is None:
@@ -1142,7 +1142,7 @@ class HeaterPowerGuard:
             or self._service_tasks or self._positive_tasks or self._compensation_pending
             or (self._action_task is not None and not self._action_task.done()))
         electrical_boundary = self._off_boundary()
-        if _uses_shelly(self.bindings):
+        if _uses_dedicated_meter(self.bindings):
             electrical_boundary = max((stamp for stamp in (
                 electrical_boundary, self._cut_request_wall, self._emergency_ac_request_wall)
                 if stamp is not None), default=None)
@@ -1202,7 +1202,7 @@ class HeaterPowerGuard:
                 "circuit_power_w": r.circuit_w, "elite_input_w": r.input_w,
                 "elite_output_w": r.output_w, "battery_percent": r.battery_percent,
                 "battery_telemetry_fault": self._battery_telemetry_fault(),
-                "battery_reserve_percent": None if self.bindings.wall_shelly else BATTERY_RESERVE_PERCENT,
+                "battery_reserve_percent": None if self.bindings.wall_relay else BATTERY_RESERVE_PERCENT,
                 "heater_current_a": r.heater_a, "heater_power_w": r.heater_w,
                 "input_budget_w": r.input_budget_w,
                 "branch_current_measured": False, "live": self.live}
@@ -1263,7 +1263,7 @@ class HeaterPowerGuard:
             self._notice_active = True
             service = getattr(self.bindings, "emergency_notify_service", None)
             if (service and not self._group_notice_queued
-                    and (not _uses_shelly(self.bindings) or self._emergency_ac_status != "requested")):
+                    and (not _uses_dedicated_meter(self.bindings) or self._emergency_ac_status != "requested")):
                 self._group_notice_queued = True
                 self.hass.async_create_task(self._send_emergency_notice(service, message))
         except Exception:
@@ -1630,7 +1630,7 @@ class HeaterPowerGuard:
             # new evidence after the emergency command boundary.
             states, now = self._states(), self._wall_clock()
             valid = self._reading.output_w is not None and self._reading.battery_percent is not None
-            if _uses_shelly(self.bindings):
+            if _uses_dedicated_meter(self.bindings):
                 meter = self.bindings.heater_power
                 try:
                     _, attrs, _ = _state_parts(states.get(meter))
@@ -1655,7 +1655,7 @@ class HeaterPowerGuard:
         boundary = self._emergency_ac_request_wall
         if not self._emergency_ac_latched or boundary is None:
             return False
-        if _uses_shelly(self.bindings):
+        if _uses_dedicated_meter(self.bindings):
             return self._emergency_ac_dispatched and self._heater_meter_stopped(after=boundary) is True
         return self._ac_observed("off", after=boundary)
 
@@ -1673,7 +1673,7 @@ class HeaterPowerGuard:
             _, attrs, reported = _state_parts(observed)
             stamp = _timestamp(reported)
             if (attrs.get("restored") or attrs.get("assumed_state")
-                    or (_uses_shelly(self.bindings) and stamp > self._wall_clock())
+                    or (_uses_dedicated_meter(self.bindings) and stamp > self._wall_clock())
                     or (stamp < boundary if passive else stamp <= boundary)):
                 return None
             return value < low_limit
@@ -1836,7 +1836,7 @@ class HeaterPowerGuard:
             states[entity] = state
         if evaluate_power(states, self.bindings, wall, include_meter=False).issue:
             return self._supervised_restore_abort("Authoritative electrical protection interrupted restoration")
-        for role in ("battery", "heater_power" if _uses_shelly(self.bindings) else "output_power"):
+        for role in ("battery", "heater_power" if _uses_dedicated_meter(self.bindings) else "output_power"):
             _, attrs, _ = _state_parts(states.get(getattr(self.bindings, role)))
             if attrs.get("restored") or attrs.get("assumed_state"):
                 return self._supervised_restore_abort("Authoritative electrical report is not trusted")
@@ -2012,7 +2012,7 @@ class HeaterPowerGuard:
             return False
 
     def _commissioning_external_trusted(self):
-        for role in ("battery", "heater_power" if _uses_shelly(self.bindings) else "output_power"):
+        for role in ("battery", "heater_power" if _uses_dedicated_meter(self.bindings) else "output_power"):
             _, attrs, _ = _state_parts(self._state(getattr(self.bindings, role)))
             if attrs.get("restored") or attrs.get("assumed_state"):
                 return False
@@ -2093,7 +2093,7 @@ class HeaterPowerGuard:
     async def async_supervised_recovery(self, *, confirm=False, operator_present=False,
                                         local_cutoff_available=False):
         """One explicit supervised attempt from an exhausted guard-owned cutoff."""
-        if self.bindings.wall_shelly:
+        if self.bindings.wall_relay:
             raise RuntimeError("Wall relay recovery requires manual restoration and explicit acknowledgement")
         if self.auxiliary_disabled:
             raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
@@ -2245,7 +2245,7 @@ class HeaterPowerGuard:
 
     async def async_commission_relay(self, *, confirm=False):
         """Explicit supervised maintenance; returns after cut, not after cooldown."""
-        if self.bindings.wall_shelly:
+        if self.bindings.wall_relay:
             raise RuntimeError("Wall relay recovery requires manual restoration and explicit acknowledgement")
         if self.auxiliary_disabled:
             raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
@@ -2352,11 +2352,11 @@ class HeaterPowerGuard:
                 or (self._action_task is not None and not self._action_task.done())
                 or (self._commissioning_task is not None and not self._commissioning_task.done())):
             raise RuntimeError("Wait for all actual heater and AC service jobs to finish")
-        if self._emergency_ac_latched and not self.bindings.wall_shelly and not self._ac_observed("on", after=self._emergency_ac_request_wall):
+        if self._emergency_ac_latched and not self.bindings.wall_relay and not self._ac_observed("on", after=self._emergency_ac_request_wall):
             raise RuntimeError("Manually restore and verify AC output before acknowledging recovery")
         state, attrs, reported = _state_parts(self._state(self.bindings.heater))
         barrier = self._manual_recovery_wall or self._emergency_ac_request_wall or 0
-        if self.bindings.wall_shelly:
+        if self.bindings.wall_relay:
             if not self._recovery_controller_stopped() or self._store is None:
                 raise RuntimeError("Wait for auxiliary work to stop and for durable heater recovery storage")
             barrier = max(barrier, self._isolation_after)
@@ -2391,7 +2391,7 @@ class HeaterPowerGuard:
             barrier = max(barrier, changed)
             if not self._commissioning_external_trusted():
                 raise RuntimeError("Trusted electrical reports are required after restart")
-        if self._emergency_ac_latched and not self.bindings.wall_shelly:
+        if self._emergency_ac_latched and not self.bindings.wall_relay:
             ac_state = self._state(getattr(self.bindings, "emergency_ac_switch", None))
             changed = (ac_state.get("last_changed") if isinstance(ac_state, dict)
                        else getattr(ac_state, "last_changed", None))
@@ -2409,7 +2409,7 @@ class HeaterPowerGuard:
         if state != "off" or attrs.get("hvac_action") in ("heating", "cooling") or not fresh:
             raise RuntimeError("A fresh thermostat Off report is required after manual recovery")
         if not reading.safe_to_rearm:
-            raise RuntimeError("Fresh low dedicated heater load is required" if self.bindings.wall_shelly else
+            raise RuntimeError("Fresh low dedicated heater load is required" if self.bindings.wall_relay else
                                "Fresh, safe electrical readings and battery above 40% are required")
         if self._heater_meter_configured and self._heater_meter_stopped(after=barrier) is not True:
             raise RuntimeError(f"Fresh low heater {self._heater_meter()[3]} after restoration is required")
@@ -2452,7 +2452,7 @@ class HeaterPowerGuard:
 
     async def async_approve_restore(self, *, confirm=False):
         """Approve one bounded dedicated-relay recovery; never shared AC On."""
-        if self.bindings.wall_shelly:
+        if self.bindings.wall_relay:
             raise RuntimeError("Wall relay recovery requires manual restoration and explicit acknowledgement")
         if self.auxiliary_disabled:
             raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
@@ -2673,23 +2673,23 @@ class HeaterPowerGuard:
                 self._start_action(self._followup_shed())
         if self._emergency_ac_latched:
             self._blocked = self._manual_recovery_required = True
-            if self.bindings.wall_shelly:
+            if self.bindings.wall_relay:
                 self._reason = "Saved cutoff requires explicit wall-relay recovery acknowledgement"
                 self._publish()
                 return
             if self._emergency_cut_observed() and not self._emergency_service_tasks:
-                if _uses_shelly(self.bindings):
+                if _uses_dedicated_meter(self.bindings):
                     self._emergency_ac_status = "heater_load_stopped"
                     self._shutdown_confirmation = "emergency_heater_load_stopped"
                 else:
                     self._emergency_ac_status = "confirmed_off"
                     self._shutdown_confirmation = "emergency_ac_off"
-            elif (_uses_shelly(self.bindings) and self._emergency_ac_status == "requested"
+            elif (_uses_dedicated_meter(self.bindings) and self._emergency_ac_status == "requested"
                     and self._action_task is not None and not self._action_task.done()):
                 pass  # The bounded shed task still owns the confirmation window.
             elif self._emergency_ac_status != "requested" or not self._emergency_service_tasks:
                 self._emergency_ac_status = "unconfirmed"
-                if _uses_shelly(self.bindings):
+                if _uses_dedicated_meter(self.bindings):
                     self._shutdown_confirmation = "unconfirmed"
             self._reason = ("Emergency shared AC cutoff latched; manual recovery required"
                             if self._emergency_ac_status in {"confirmed_off", "heater_load_stopped"}
@@ -2831,7 +2831,7 @@ class HeaterPowerGuard:
             self._reason = ("Heater relay isolated; waiting for stable safe load and recovery cooldown"
                             if isolated is not None else
                             "Heater held off until dedicated relay and low load are stable for 60 seconds"
-                            if self.bindings.wall_shelly else
+                            if self.bindings.wall_relay else
                             "Heater held off until battery >40% and verified supply is stable for 60 seconds")
             if not self._restoring and not self._off_confirmed and not self.power_cut_confirmed:
                 self._start_action(self._shed())
@@ -3062,7 +3062,7 @@ class HeaterPowerGuard:
             if watch is not None:
                 watch["off_clock"] = self._clock()
         task = self._service("climate", "set_hvac_mode", self.bindings.heater, hvac_mode="off",
-            _before_dispatch=dispatched if watch is not None or _uses_shelly(self.bindings) else None)
+            _before_dispatch=dispatched if watch is not None or _uses_dedicated_meter(self.bindings) else None)
         if watch is not None:
             watch["off_task"] = task
         deadline = time.monotonic() + seconds
@@ -3117,7 +3117,7 @@ class HeaterPowerGuard:
             return
         if self.power_cut_confirmed:
             return
-        off = (await self._off_ack(OFF_ACK_SECONDS, require_meter=True) if _uses_shelly(self.bindings)
+        off = (await self._off_ack(OFF_ACK_SECONDS, require_meter=True) if _uses_dedicated_meter(self.bindings)
                else await self._off_ack(OFF_ACK_SECONDS))
         if off:
             self._publish()
@@ -3137,7 +3137,7 @@ class HeaterPowerGuard:
             await self._shed()
         elif not await self._cut_switch():
             await self._cut_emergency_ac()
-        elif _uses_shelly(self.bindings):
+        elif _uses_dedicated_meter(self.bindings):
             self._shutdown_confirmation = "dedicated_cutoff"
             self._publish()
 
@@ -3156,15 +3156,15 @@ class HeaterPowerGuard:
             self._retained_cut_claim_after = None
             self._cut_owned = True
             self._save()
-        shelly = _uses_shelly(self.bindings)
+        dedicated_meter = _uses_dedicated_meter(self.bindings)
         deadline = time.monotonic() + SERVICE_TIMEOUT_SECONDS
-        if shelly and self._cut_request_wall is None:
+        if dedicated_meter and self._cut_request_wall is None:
             self._cut_request_wall = self._wall_clock()
         if switch != "off" or force:
             self._cut_request_wall = self._wall_clock()
             self._invalidate_isolation(self._cut_request_wall)
             _LOGGER.warning("Living-room heater did not confirm Off; cutting its dedicated plug")
-            if shelly:
+            if dedicated_meter:
                 def dispatched():
                     self._cut_request_wall = self._wall_clock()
                     self._invalidate_isolation(self._cut_request_wall)
@@ -3183,7 +3183,7 @@ class HeaterPowerGuard:
                 self._save()
         self._publish()
         self._manual_power_seen = False
-        if shelly and not self._closed and not self.power_cut_confirmed:
+        if dedicated_meter and not self._closed and not self.power_cut_confirmed:
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 # Matter does not expose timestamped physical feedback in the
@@ -3203,8 +3203,8 @@ class HeaterPowerGuard:
         """One disruptive request per emergency; no AC restore or retry loop."""
         if not self.live or not self._emergency_enabled:
             self._shutdown_confirmation = "unconfirmed"
-            self._reason = ("Heater shutdown and Shelly isolation unconfirmed; verify locally"
-                            if self.bindings.wall_shelly else
+            self._reason = ("Heater shutdown and dedicated relay isolation unconfirmed; verify locally"
+                            if self.bindings.wall_relay else
                             "Heater shutdown unconfirmed; shared AC fallback is not enabled")
             return False
         if self._emergency_ac_latched:
@@ -3227,7 +3227,7 @@ class HeaterPowerGuard:
                 self._persistence_error = "Emergency cutoff persistence pending; manual verification required"
         _LOGGER.warning("Heater shutdown unconfirmed; requesting explicitly enabled shared AC output Off")
         self._publish()
-        if _uses_shelly(self.bindings):
+        if _uses_dedicated_meter(self.bindings):
             def dispatched():
                 self._emergency_ac_dispatched = True
                 self._emergency_ac_request_wall = self._wall_clock()
@@ -3240,7 +3240,7 @@ class HeaterPowerGuard:
         deadline = time.monotonic() + SERVICE_TIMEOUT_SECONDS
         while not self._closed and time.monotonic() < deadline:
             if self._emergency_cut_observed() and not self._emergency_service_tasks:
-                if _uses_shelly(self.bindings):
+                if _uses_dedicated_meter(self.bindings):
                     self._emergency_ac_status = "heater_load_stopped"
                     self._shutdown_confirmation = "emergency_heater_load_stopped"
                 else:
@@ -3295,7 +3295,7 @@ class HeaterPowerGuard:
         generation = (self._isolation_revision, self._binding_identity(), self._cut_owned)
         commissioning = self.commissioning_active
         staged = commissioning and self._heater_meter()[3] == "power"
-        approved_shelly = _uses_shelly(self.bindings) and not commissioning
+        approved_shelly = _uses_dedicated_meter(self.bindings) and not commissioning
         if commissioning:
             self._commissioning.update(status="restoring",
                 reason="One bounded restoration attempt; fresh Off and low load required")

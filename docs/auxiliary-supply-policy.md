@@ -133,7 +133,7 @@ enough. A fresh post-cut report of 100 W or more contradicts isolation.
 If dedicated isolation remains unverified
 within the bounded stop windows, the guard tries BLUETTI AC Off once and latches
 manual recovery. A reported BLUETTI Off alone never proves that the heater
-stopped. If the Shelly loses power or communications, the cutoff remains
+stopped. If the dedicated relay loses power or communications, the cutoff remains
 unverified, and the operator must check locally. A late low report confirms
 low heater draw, not the state of other loads on shared AC. A restart retains
 the latch and does not rely on historical cutoff proof. Shared AC is never
@@ -149,19 +149,21 @@ binding. Do not install a second automation that writes heater modes.
 
 ```json
 {
-  "supply_profile": "wall_shelly",
+  "supply_profile": "wall_relay",
   "heater_switch": "switch.example_dedicated_heater_relay",
   "heater_power": "sensor.example_dedicated_heater_watts"
 }
 ```
 
-Only the dedicated relay and its heater-only watt meter are read. The profile
+There is no relay brand requirement. The switch integration must provide
+source-confirmed relay state for cutoff and recovery verification. Only the
+dedicated relay and its heater-only watt meter are read. The profile
 does not accept a battery sensor or shared AC bindings and never dispatches
 a shared cutoff. Any external battery reserve rule is outside this profile.
 
 The ordinary stop path sends thermostat Off first. A missing fresh native
 Off acknowledgement or missing/contradictory dedicated low-load evidence
-within the existing five-second stop window requests Shelly Off. The same
+within the existing five-second stop window requests the dedicated relay Off. The same
 path handles watchdog stops. Only fresh physical relay-Off proof without
 contradictory dedicated load confirms isolation; a silent meter does not
 become a fabricated 0 W reading. If isolation cannot be confirmed, the

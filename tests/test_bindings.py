@@ -30,8 +30,8 @@ class PrivateBindingsTests(unittest.TestCase):
         self.assertNotIn("heater", self.raw["power"])
         house_configuration(bindings=self.example).validate(live=True)
 
-    def test_wall_shelly_keeps_native_heater_and_forbids_battery_bindings(self):
-        self.raw["power"] = {"supply_profile": "wall_shelly",
+    def test_wall_relay_keeps_native_heater_and_forbids_battery_bindings(self):
+        self.raw["power"] = {"supply_profile": "wall_relay",
                              "heater_switch": "switch.example_wall_relay",
                              "heater_power": "sensor.example_wall_watts"}
         result = HouseBindings.from_dict(self.raw)

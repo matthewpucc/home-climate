@@ -69,7 +69,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
 
     async def use_wall_guard(self):
         await self.guard.async_close()
-        bindings = replace(B, supply_profile="wall_shelly", battery=None,
+        bindings = replace(B, supply_profile="wall_relay", battery=None,
                            input_power=None, output_power=None, circuit_power=None,
                            wall_phase_a_voltage=None, wall_phase_b_voltage=None,
                            ac_output_switch=None, emergency_ac_switch=None,
@@ -83,7 +83,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(bindings.heater_power, "1", {"unit_of_measurement": "W"})
         self.calls.clear()
 
-    async def test_wall_profile_drops_no_ack_with_shelly_without_battery(self):
+    async def test_wall_profile_cuts_dedicated_relay_on_no_ack_without_battery(self):
         await self.use_wall_guard()
         self.guard._observe()
         self.assertFalse(self.guard.blocked)
@@ -98,7 +98,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "manual restoration"):
             await self.guard.async_approve_restore(confirm=True)
 
-    async def test_wall_profile_confirmed_native_stop_keeps_shelly_on(self):
+    async def test_wall_profile_confirmed_native_stop_keeps_relay_on(self):
         await self.use_wall_guard()
         original = self.handle
 
