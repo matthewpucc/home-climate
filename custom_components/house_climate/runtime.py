@@ -653,6 +653,9 @@ class NativeAPI:
                 raise HAActivationDeferred("Head service expired before actual dispatch")
             raise HAError(f"Home Assistant native operation expired before dispatch: {path}")
         controls = self.controls
+        if (self.config.external_auxiliary_entity
+                and body.get("entity_id") == self.config.external_auxiliary_entity):
+            raise HAError("The auxiliary heater belongs to an external controller")
         if domain == "fan":
             from .configuration import purifier_identity_issue
             if issue := purifier_identity_issue(self.hass, self.config, body.get("entity_id"),
@@ -1064,7 +1067,7 @@ class ControllerRuntime:
                 await self.head_fan_trials.async_load()
                 self.api.head_fan_trials = self.head_fan_trials
                 self.controls.head_fan_trials = self.head_fan_trials
-            if self.house_policy:
+            if self.house_policy and self.power_bindings is not None:
                 from .power_guard import HeaterPowerGuard
                 self.power_guard = HeaterPowerGuard(
                     self.hass, bindings=self.power_bindings, live=self.live, entry_id=entry_id,

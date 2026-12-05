@@ -50,6 +50,29 @@ class PrivateBindingsTests(unittest.TestCase):
         with self.assertRaisesRegex(BindingsError, "dedicated heater switch"):
             HouseBindings.from_dict(raw)
 
+    def test_external_auxiliary_has_identity_but_no_managed_commands_or_power(self):
+        from house_climate.ha_package import package
+        self.raw.pop("power")
+        self.raw["auxiliary_external"] = True
+        external = HouseBindings.from_dict(self.raw)
+        self.assertEqual(external.to_dict(), self.raw)
+        self.assertIsNone(external.power)
+        config = house_configuration(bindings=external)
+        config.validate(live=True)
+        self.assertEqual(config.external_auxiliary_entity, external.heater)
+        self.assertNotIn(external.heater, config.climate_entities)
+        self.assertIsNone(config.heater_entity)
+        self.assertNotIn("automation", package(config))
+
+    def test_external_auxiliary_cannot_retain_internal_power_configuration(self):
+        self.raw["auxiliary_external"] = True
+        with self.assertRaisesRegex(BindingsError, "Remove the power block"):
+            HouseBindings.from_dict(self.raw)
+        self.raw.pop("power")
+        self.raw["auxiliary_disabled"] = True
+        with self.assertRaises(BindingsError):
+            HouseBindings.from_dict(self.raw)
+
     def test_no_implicit_device_fallback_in_policy_or_file_loader(self):
         with self.assertRaises(BindingsError):
             house_configuration()

@@ -181,6 +181,9 @@ class NativeControls:
             if not isinstance(auxiliary, list) or any(not isinstance(entity, str)
                     or not entity.startswith("climate.") for entity in auxiliary):
                 raise HAError("Invalid saved auxiliary cleanup ownership")
+            external = self.config.external_auxiliary_entity
+            if external and (external in devices or external in auxiliary or external == manual):
+                raise HAError("Release existing auxiliary ownership before enabling an external heater")
             self.pending_auxiliaries = tuple(dict.fromkeys(auxiliary))
             self.owned = tuple(dict.fromkeys(devices))
             if self.auxiliary_manual:
@@ -205,7 +208,7 @@ class NativeControls:
                 return entry.entity_id if entry is not None else None
 
             held = held_entities(records, self.config.heads, registry_entity)
-            if self.config.heater_entity in held:
+            if self.config.heater_entity in held or (external and external in held):
                 raise HAError("Saved manual heat-pump ownership conflicts with the auxiliary heater")
             check_no_overlap(held, devices, auxiliary, uncertain, self.handoff)
             self.manual_heads, self.manual_head_entities = records, held
@@ -850,7 +853,7 @@ class NativeControls:
                 return entry.entity_id if entry is not None else None
 
             held = held_entities(records, self.config.heads, lookup)
-            if self.config.heater_entity in held:
+            if self.config.heater_entity in held or (external and external in held):
                 raise HAError("Saved manual heat-pump ownership conflicts with the auxiliary heater")
             check_no_overlap(held, data["devices"], auxiliary, uncertain, handoff)
             data["manual_heads"] = saved_records

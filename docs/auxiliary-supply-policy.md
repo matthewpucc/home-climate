@@ -108,6 +108,29 @@ Shutdown reconciliation and the load and power interlocks remain in place.
 Remove the maintenance setting only once the genuine heater is reachable and
 normal power-guard recovery prerequisites can be satisfied.
 
+### Handing off auxiliary control to a separate system
+
+A house that no longer uses Home Climate to control its auxiliary device can
+set top-level `"auxiliary_external": true` in its private bindings. Keep the
+`heater` entity as an identity reference so its sibling fan cannot be treated
+as a separate purifier. Remove the `power` block and remove
+`auxiliary_disabled` (parking still uses the original power guard). Existing
+bindings are unaffected unless explicitly opted in.
+
+Before cutover, safely stop the equipment and verify all old ownership and
+pending commands are released. Retire any old generated auxiliary watchdog
+from the active Home Assistant includes; regenerating a file does not remove
+other copies. The new generated package does not include an auxiliary watchdog.
+Startup refuses known outstanding ownership instead of discarding it. Do not
+delete ownership journals to force the migration.
+
+In external mode, Home Climate does not send commands to the named auxiliary
+thermostat or run its power guard. The separately installed controller is
+responsible for safe operation and shutdown. This setting is not an
+acknowledgement of an existing fault and does not authorize remote or
+unattended use of equipment. Review the loss of the original independent
+cutoff before commissioning the replacement control path.
+
 ### Optional dedicated-meter supply profile
 
 The default remains `power.supply_profile: "bluetti_output"`. The alternate
