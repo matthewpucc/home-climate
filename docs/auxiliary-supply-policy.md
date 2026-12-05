@@ -133,9 +133,51 @@ enough. A fresh post-cut report of 100 W or more contradicts isolation.
 If dedicated isolation remains unverified
 within the bounded stop windows, the guard tries BLUETTI AC Off once and latches
 manual recovery. A reported BLUETTI Off alone never proves that the heater
-stopped. If the Shelly loses power or communications, the cutoff remains
+stopped. If the dedicated relay loses power or communications, the cutoff remains
 unverified, and the operator must check locally. A late low report confirms
 low heater draw, not the state of other loads on shared AC. A restart retains
 the latch and does not rely on historical cutoff proof. Shared AC is never
 automatically turned back on. Verify actual reporting cadence and recovery
 behavior with supervised, load-safe commissioning before live use.
+
+### Wall-fed dedicated relay profile
+
+For a wall-fed, dedicated heater relay, Home Climate continues to own the
+thermostat and sends normal Heat and Off commands. Replace the private
+`power` block with this profile; keep the existing top-level `heater`
+binding. Do not install a second automation that writes heater modes.
+
+```json
+{
+  "supply_profile": "wall_relay",
+  "heater_switch": "switch.example_dedicated_heater_relay",
+  "heater_power": "sensor.example_dedicated_heater_watts"
+}
+```
+
+There is no relay brand requirement. The switch integration must provide
+source-confirmed relay state for cutoff and recovery verification. Only the
+dedicated relay and its heater-only watt meter are read. The profile
+does not accept a battery sensor or shared AC bindings and never dispatches
+a shared cutoff. Any external battery reserve rule is outside this profile.
+
+The ordinary stop path sends thermostat Off first. A missing fresh native
+Off acknowledgement or missing/contradictory dedicated low-load evidence
+within the existing five-second stop window requests the dedicated relay Off. The same
+path handles watchdog stops. Only fresh physical relay-Off proof without
+contradictory dedicated load confirms isolation; a silent meter does not
+become a fabricated 0 W reading. If isolation cannot be confirmed, the
+guard keeps the fault latched and asks for local verification.
+
+Relay restoration is manual in this profile. With auxiliary work stopped
+and the cause resolved, the recovery acknowledgement requires source-confirmed
+relay On, a fresh native thermostat Off report and fresh low dedicated watts
+after restoration. The acknowledgement sends no On command. A legacy saved
+cutoff or wiring mismatch is not erased on installation; this same evidence
+is required to acknowledge it after an intentional wiring change.
+
+Before cutover, verify the relay and meter identify the actual dedicated
+heater path. Verify a normal Off acknowledgement and a bounded failed-Off
+cutoff in a supervised non-heating test; then verify the normal controller
+state and independent heat-pump operation. No live migration is performed by
+selecting this example in documentation.

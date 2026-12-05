@@ -25,6 +25,10 @@ POWER_ROLES = frozenset({
 })
 
 
+WALL_POWER_ROLES = frozenset({"heater_switch", "heater_power", "supply_profile"})
+WALL_UNBOUND_ROLES = POWER_ROLES - WALL_POWER_ROLES
+
+
 class BindingsError(ValueError):
     """Missing or invalid private wiring must prevent equipment control."""
 
@@ -46,13 +50,13 @@ def _entity(value, domain, label):
 class PowerBindings:
     heater: str
     heater_switch: str | None
-    battery: str
-    circuit_power: str
-    input_power: str
-    output_power: str
+    battery: str | None
+    circuit_power: str | None
+    input_power: str | None
+    output_power: str | None
     heater_current: str | None
-    wall_phase_a_voltage: str
-    wall_phase_b_voltage: str
+    wall_phase_a_voltage: str | None
+    wall_phase_b_voltage: str | None
     emergency_ac_switch: str | None = None
     emergency_ac_fallback_enabled: bool = False
     aggregate_stop_confirmation: AggregateStopConfig | None = None
@@ -63,8 +67,16 @@ class PowerBindings:
     supply_profile: str = "bluetti_output"
 
     def __post_init__(self):
-        if self.supply_profile not in ("bluetti_output", "shelly_meter"):
-            raise BindingsError("power.supply_profile must be bluetti_output or shelly_meter")
+        if self.supply_profile not in ("bluetti_output", "shelly_meter", "wall_relay"):
+            raise BindingsError("power.supply_profile must be bluetti_output, shelly_meter, or wall_relay")
+        if self.wall_relay and (
+                not self.heater_switch or not self.heater_power
+                or any(getattr(self, role) is not None for role in (
+                    "battery", "input_power", "output_power", "heater_current",
+                    "circuit_power", "wall_phase_a_voltage", "wall_phase_b_voltage",
+                    "ac_output_switch", "emergency_ac_switch", "aggregate_stop_confirmation"))
+                or self.emergency_ac_fallback_enabled):
+            raise BindingsError("wall_relay requires a dedicated relay and watt meter, with no battery or shared AC bindings")
         if self.supply_profile == "shelly_meter" and (
                 not self.heater_power or not self.heater_switch
                 or self.emergency_ac_fallback_enabled is not True or not self.emergency_ac_switch
@@ -89,6 +101,8 @@ class PowerBindings:
         values.pop("emergency_ac_fallback_enabled")
         values.pop("emergency_notify_service")
         for role, value in values.items():
+            if value is None and self.wall_relay and role in WALL_UNBOUND_ROLES:
+                continue
             if value is None and role in {
                     "heater_switch", "heater_current", "heater_power", "emergency_ac_switch", "ac_output_switch"}:
                 continue
@@ -107,6 +121,10 @@ class PowerBindings:
             raise BindingsError("A direct heater path requires power.emergency_ac_switch")
 
     @property
+    def wall_relay(self):
+        return self.supply_profile == "wall_relay"
+
+    @property
     def entity_ids(self):
         return frozenset(value for role, value in asdict(self).items()
                          if role not in {"supply_profile", "aggregate_stop_confirmation", "emergency_ac_fallback_enabled",
@@ -118,6 +136,10 @@ class PowerBindings:
         result = asdict(self)
         if self.supply_profile == "bluetti_output":
             result.pop("supply_profile")
+        if self.wall_relay:
+            for role in WALL_UNBOUND_ROLES:
+                if result[role] is None:
+                    result.pop(role)
         result.pop("heater")
         result.pop("aggregate_stop_confirmation")
         if self.emergency_ac_switch is None:
@@ -255,10 +277,16 @@ class HouseBindings:
         _keys(raw["heads"], HEAD_ROLES, "heads")
         _keys(raw["rooms"], ROOM_ROLES, "rooms")
         _keys(raw["fans"], FAN_ROLES, "fans", optional=OPTIONAL_FAN_ROLES)
-        _keys(raw["power"], POWER_ROLES, "power",
-              optional={"emergency_ac_switch", "emergency_ac_fallback_enabled",
-                        "aggregate_stop_confirmation", "emergency_notify_service", "heater_power", "ac_output_switch",
-                        "supply_profile"})
+        power_data = raw["power"]
+        wall = isinstance(power_data, dict) and power_data.get("supply_profile") == "wall_relay"
+        if wall:
+            _keys(power_data, WALL_POWER_ROLES, "power (wall_relay)",
+                  optional={"emergency_notify_service"})
+        else:
+            _keys(power_data, POWER_ROLES, "power",
+                  optional={"emergency_ac_switch", "emergency_ac_fallback_enabled",
+                            "aggregate_stop_confirmation", "emergency_notify_service", "heater_power", "ac_output_switch",
+                            "supply_profile"})
         for role, selected in raw["rooms"].items():
             if not isinstance(selected, list):
                 raise BindingsError(f"rooms.{role} must list ambient sensor entity IDs")
@@ -268,7 +296,8 @@ class HouseBindings:
         for role, selected in windows.items():
             if not isinstance(selected, list):
                 raise BindingsError(f"windows.{role} must list binary_sensor entity IDs")
-        power_data = dict(raw["power"])
+        power_data = ({**dict.fromkeys(WALL_UNBOUND_ROLES), **power_data}
+                      if wall else dict(power_data))
         if power_data.get("aggregate_stop_confirmation") is not None:
             try:
                 power_data["aggregate_stop_confirmation"] = AggregateStopConfig.from_dict(

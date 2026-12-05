@@ -1019,7 +1019,8 @@ class NativeControls:
 
     def _auxiliary_could_heat(self):
         if (self.power_guard is not None
-                and getattr(self.power_guard, "emergency_fallback_enabled", False) is True):
+                and (getattr(self.power_guard, "emergency_fallback_enabled", False) is True
+                         or getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True)):
             return not self.power_guard.shutdown_confirmed
         if self.power_guard is not None and self.power_guard.power_cut_confirmed:
             return False
@@ -1339,7 +1340,8 @@ class NativeControls:
 
     def _is_off(self, entity):
         if (entity == self.config.heater_entity and self.power_guard is not None
-                and getattr(self.power_guard, "emergency_fallback_enabled", False) is True):
+                and (getattr(self.power_guard, "emergency_fallback_enabled", False) is True
+                         or getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True)):
             return self.power_guard.shutdown_confirmed
         if (entity == self.config.heater_entity and self.power_guard is not None
                 and self.power_guard.power_cut_confirmed):
@@ -1479,7 +1481,8 @@ class NativeControls:
                 if issue := purifier_identity_issue(self.hass, self.config, entity, activation=False, controls=self):
                     raise HAError(issue)
             if (entity == self.config.heater_entity and self.power_guard is not None
-                    and getattr(self.power_guard, "emergency_fallback_enabled", False) is True):
+                    and (getattr(self.power_guard, "emergency_fallback_enabled", False) is True
+                         or getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True)):
                 observation = self.observations.record(self, "off_delegated", command=observation)
                 if not await self.power_guard.async_request_heater_off():
                     raise HAError("Heater shutdown remains unconfirmed")

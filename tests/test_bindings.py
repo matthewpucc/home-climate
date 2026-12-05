@@ -30,6 +30,21 @@ class PrivateBindingsTests(unittest.TestCase):
         self.assertNotIn("heater", self.raw["power"])
         house_configuration(bindings=self.example).validate(live=True)
 
+    def test_wall_relay_keeps_native_heater_and_forbids_battery_bindings(self):
+        self.raw["power"] = {"supply_profile": "wall_relay",
+                             "heater_switch": "switch.example_wall_relay",
+                             "heater_power": "sensor.example_wall_watts"}
+        result = HouseBindings.from_dict(self.raw)
+        self.assertEqual(result.to_dict(), self.raw)
+        self.assertEqual(house_configuration(bindings=result).heater_entity, result.heater)
+        self.assertEqual(result.power.entity_ids, {
+            result.heater, "switch.example_wall_relay", "sensor.example_wall_watts"})
+        for key, value in (("battery", "sensor.example_battery"),
+                           ("ac_output_switch", "switch.example_battery_ac"),
+                           ("emergency_ac_fallback_enabled", True)):
+            with self.subTest(key=key), self.assertRaises(BindingsError):
+                HouseBindings.from_dict({**self.raw, "power": {**self.raw["power"], key: value}})
+
     def test_disabled_auxiliary_requires_a_dedicated_relay_and_separate_witness(self):
         raw = deepcopy(self.raw)
         raw["auxiliary_disabled"] = True

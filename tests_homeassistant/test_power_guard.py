@@ -67,6 +67,62 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
             if state == "off":
                 self.hass.states.async_set(B.heater, "unavailable", timestamp=stamp)
 
+    async def use_wall_guard(self):
+        await self.guard.async_close()
+        bindings = replace(B, supply_profile="wall_relay", battery=None,
+                           input_power=None, output_power=None, circuit_power=None,
+                           wall_phase_a_voltage=None, wall_phase_b_voltage=None,
+                           ac_output_switch=None, emergency_ac_switch=None,
+                           heater_power="sensor.wall_heater_watts", heater_current=None)
+        self.guard = power.HeaterPowerGuard(self.hass, bindings, live=True,
+                                           entry_id="wall-test", notify=lambda: None)
+        self.guard.async_read_recovery_feedback = AsyncMock(
+            side_effect=lambda entity: self.hass.states.get(entity).state)
+        self.hass.states.async_remove(B.battery)
+        self.hass.states.async_remove(B.ac_output_switch)
+        self.hass.states.async_set(bindings.heater_power, "1", {"unit_of_measurement": "W"})
+        self.calls.clear()
+
+    async def test_wall_profile_cuts_dedicated_relay_on_no_ack_without_battery(self):
+        await self.use_wall_guard()
+        self.guard._observe()
+        self.assertFalse(self.guard.blocked)
+        self.assertIsNone(self.guard.diagnostics["battery_percent"])
+        self.assertIsNone(self.guard.diagnostics["battery_reserve_percent"])
+        self.ignore_climate = True
+        self.hass.states.async_set(B.heater, "heat", {"hvac_action": "heating"})
+        self.assertTrue(await self.guard.async_request_heater_off())
+        self.assertEqual([(d, s, data["entity_id"]) for d, s, data in self.calls], [
+            ("climate", "set_hvac_mode", B.heater), ("switch", "turn_off", B.heater_switch)])
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        with self.assertRaisesRegex(RuntimeError, "manual restoration"):
+            await self.guard.async_approve_restore(confirm=True)
+
+    async def test_wall_profile_confirmed_native_stop_keeps_relay_on(self):
+        await self.use_wall_guard()
+        original = self.handle
+
+        async def off_with_meter(call):
+            await original(call)
+            self.hass.states.async_set(self.guard.bindings.heater_power, "1",
+                                       {"unit_of_measurement": "W"}, force_update=True)
+
+        self.hass.services.async_register("climate", "set_hvac_mode", off_with_meter)
+        self.hass.states.async_set(B.heater, "heat", {"hvac_action": "heating"})
+        self.assertTrue(await self.guard.async_request_heater_off())
+        self.assertEqual([(d, s) for d, s, _ in self.calls], [("climate", "set_hvac_mode")])
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "on")
+
+    async def test_wall_profile_never_treats_a_relay_service_as_isolation(self):
+        await self.use_wall_guard()
+        self.ignore_climate = self.ignore_switch = True
+        self.hass.states.async_set(B.heater, "heat", {"hvac_action": "heating"})
+        self.assertFalse(await self.guard.async_request_heater_off())
+        self.assertEqual([(d, s) for d, s, _ in self.calls], [
+            ("climate", "set_hvac_mode"), ("switch", "turn_off")])
+        self.assertFalse(self.guard.power_cut_confirmed)
+        self.assertIn("isolation unconfirmed", self.guard.diagnostics["reason"])
+
     def use_source_clock(self):
         """Advance actual HA report timestamps without sleeping for qualification."""
         self.origin = round(datetime.now(timezone.utc).timestamp(), 3)

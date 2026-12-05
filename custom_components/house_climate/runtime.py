@@ -758,7 +758,8 @@ class NativeAPI:
                 if not operation.queued_off_started.done():
                     operation.queued_off_started.set_result(off_started_at)
             if (auxiliary_off and self.power_guard is not None
-                    and getattr(self.power_guard, "emergency_fallback_enabled", False) is True):
+                    and (getattr(self.power_guard, "emergency_fallback_enabled", False) is True
+                         or getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True)):
                 operation.observation = controls.observations.record(
                     controls, "off_delegated", command=operation.observation)
                 if not await self.power_guard.async_request_heater_off():
