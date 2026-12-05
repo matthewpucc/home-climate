@@ -4,6 +4,57 @@
 
 - Add an opt-in, administrator-only [read-only thermal history MCP tool](docs/thermal-history.md#optional-read-only-mcp-tool), with bounded access to the current Home Climate entry and no equipment operations.
 
+## 0.9.44
+
+- Fix explicitly approved Shelly relay recovery when an isolated outlet stops reporting watts. Require fresh battery and AC On reports before restoring, and fresh native Off and low dedicated watts afterward. Normal heater starts, the battery reserve, and the shared AC fallback are unchanged.
+
+## 0.9.43
+
+- Recognize fresh, device-confirmed Shelly relay isolation when wattage reports stop. Preserve the shared AC fallback when relay isolation is unverified or fresh watts show continued load.
+
+## 0.9.42
+
+- Add an opt-in Shelly meter profile for auxiliary heater load evidence while preserving BLUETTI battery reserve and a one-shot shared AC cutoff. Keep the default profile and auxiliary parking settings unchanged.
+
+## 0.9.41
+
+- Add an opt-in auxiliary maintenance mode for a dedicated heater outlet. Prevent auxiliary heat, fan-only and relay restoration while retaining existing shutdown and guard records. Keep unrelated heat pumps and purifiers operating.
+- Allow an explicitly bound, distinct heater fan registry identity to prove separation when the parked heater climate entity is missing. Unknown and shared identities still fail closed.
+
+## 0.9.40
+
+- Add an opt-in private raw replay archive pilot with a dedicated LAN TLS listener, verified NAS receipts, and offline policy replay. Capture and local reclaim are disabled by default; existing backups and control are unchanged.
+- Add normal-priority alerts for stalled and recovered thermal recording.
+
+## 0.9.39
+
+- Prefer active cooling demand over comfort-only aim for directed purifier airflow, and reject cooling transfer from a warmer source room.
+
+## 0.9.38
+
+- Log unresolved auxiliary battery telemetry and expose it in guard diagnostics without sending a notification. Confirmed low-reserve alerts and heater protection are unchanged.
+
+## 0.9.37
+
+- Require two fresh low charge readings before sending a new critical battery-reserve alert after a telemetry dropout. The 40% heater cutoff and 75-second missing-data grace are unchanged.
+
+## 0.9.36
+
+- Add an explicit whole-Fahrenheit command profile for affected heat-pump adapters. Opted-in heads use whole-degree Heat/Cool setpoints while room targets, command acknowledgement, cooling floors and recovery behavior stay unchanged.
+
+## 0.9.35
+
+- Log [qualified unexplained Off reports](docs/unexpected-off-observation.md) for live, owned heat-pump heads; diagnostic only, with no change to equipment control or ownership unless explicitly opted in.
+- Add supervised opt-in per-head manual handoff with durable ownership, shared-direction interlocks and an explicit resume action after Controller Off.
+
+## 0.9.34
+
+- Log bounded, credential-free reasons for direct Prometheus authentication failures without changing the HTTP response.
+
+## 0.9.33
+
+- Add an opt-in [direct Prometheus endpoint](docs/direct-prometheus.md) with route-scoped HTTPS authentication and bounded read-only Home Climate runtime telemetry.
+
 ## 0.9.32
 
 - Give routine auxiliary-heater Off requests up to 15 seconds to enter Home Assistant's service, without extending the response wait, accepting a late dispatch as Off proof, or changing emergency cutoff timing.

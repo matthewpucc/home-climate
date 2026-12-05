@@ -49,6 +49,14 @@ class Retention:
             raise ValueError("Summary retention must cover detailed retention")
 
 
+class ThermalHistorySpaceError(OSError):
+    """One of the recorder's explicit space guards, rather than an OS error."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 class ThermalHistory:
     def __init__(self, path, retention=None):
         self.path = Path(path)
@@ -87,7 +95,7 @@ class ThermalHistory:
 
     def _check_space(self):
         if shutil.disk_usage(self.path.parent).free < self.retention.min_free_bytes:
-            raise OSError("Insufficient free space for thermal history")
+            raise ThermalHistorySpaceError("disk_reserve", "Insufficient free space for thermal history")
         if self.db is not None:
             pages = self.db.execute("PRAGMA page_count").fetchone()[0]
             free = self.db.execute("PRAGMA freelist_count").fetchone()[0]
@@ -97,7 +105,7 @@ class ThermalHistory:
         else:
             size = sum(p.stat().st_size for p in (self.path, Path(str(self.path) + "-wal")) if p.exists())
         if size >= self.retention.max_bytes:
-            raise OSError("Thermal history storage budget reached")
+            raise ThermalHistorySpaceError("storage_budget", "Thermal history storage budget reached")
 
     def append(self, entry, session, at, regime_metadata, payload):
         if not finite(at) or at < 0:

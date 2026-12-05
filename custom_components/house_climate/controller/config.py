@@ -236,6 +236,8 @@ class Config:
     zones: dict[str, Zone]
     heater_entity: str | None = None
     auxiliary_room: str | None = None
+    auxiliary_disabled: bool = False
+    auxiliary_identity_entity: str | None = None
     auxiliary_fan_enabled: bool = True
     auxiliary_dynamic_stop: bool = False
     fan_controls: dict[str, FanControl] = field(default_factory=dict)
@@ -250,6 +252,7 @@ class Config:
     head_heat_call_offset_f: float = 5
     head_cool_call_offset_f: float = 5
     head_cool_min_f: dict[str, float] = field(default_factory=dict)
+    whole_fahrenheit_heads: tuple[str, ...] = ()
     sensor_stale_seconds: float = 900
     sensor_confirmation_seconds: float = 60
     sensor_disagreement_f: float = 3
@@ -407,6 +410,13 @@ class Config:
             raise ValueError("Temperature limits must be finite and at least 3°F apart")
         if type(self.equipment_timing_confirmed) is not bool or type(self.heater_setpoint_confirmed) is not bool:
             raise ValueError("Commissioning flags must be booleans")
+        if type(self.auxiliary_disabled) is not bool:
+            raise ValueError("Auxiliary disabled must be a boolean")
+        if self.auxiliary_identity_entity is not None and (
+                not isinstance(self.auxiliary_identity_entity, str)
+                or not re.fullmatch(r"fan\.[a-z0-9_]+", self.auxiliary_identity_entity)
+                or self.auxiliary_identity_entity in self.fans.values()):
+            raise ValueError("Auxiliary identity must be a separate fan entity")
         if type(self.auxiliary_dynamic_stop) is not bool:
             raise ValueError("Auxiliary dynamic stop must be a boolean")
         if len(set(self.heads.values())) != len(self.heads) or self.heater_entity in self.heads.values():
@@ -556,6 +566,11 @@ class Config:
             raise HeartbeatTimeoutError(
                 "auxiliary_heartbeat_timeout_seconds", "auxiliary_heartbeat_exceeds_controller",
                 "auxiliary_heartbeat_timeout_seconds must not exceed heartbeat_timeout_seconds")
+        if (not isinstance(self.whole_fahrenheit_heads, (list, tuple))
+                or any(not isinstance(entity, str) or entity not in self.heads.values()
+                       for entity in self.whole_fahrenheit_heads)
+                or len(set(self.whole_fahrenheit_heads)) != len(self.whole_fahrenheit_heads)):
+            raise ValueError("whole_fahrenheit_heads must list distinct bound heat-pump entity IDs")
         if not isinstance(self.head_cool_min_f, dict):
             raise ValueError("head_cool_min_f must map configured climate entity IDs to temperatures")
         for entity, value in self.head_cool_min_f.items():

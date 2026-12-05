@@ -104,7 +104,7 @@ def run(args, config: Config):
 
 
 def run_loop(args, config: Config, *, ha_client=None, stop_event=None, wake_event=None,
-             event_callback=None, settings_provider=None):
+             event_callback=None, settings_provider=None, replay_capture=None):
     # Native HA supplies its own API bridge and lifecycle event. CLI behavior stays unchanged.
     report = event_callback or emit
     if args.live and (args.snapshot or args.at or args.once):
@@ -136,6 +136,7 @@ def run_loop(args, config: Config, *, ha_client=None, stop_event=None, wake_even
     active = False
     previous_enabled = None
     faults = 0
+    reset_before_next_tick = True
     report("started", live=args.live, timezone=config.timezone, climate_unit=unit)
     try:
         while not quit_event.is_set():
@@ -146,24 +147,39 @@ def run_loop(args, config: Config, *, ha_client=None, stop_event=None, wake_even
                 now = datetime.now(timezone.utc)
                 if enabled != previous_enabled:
                     cadence.reset()
+                    reset_before_next_tick = True
                     previous_enabled = enabled
                 settings = (settings_provider(states, config, now, strict=args.live and enabled)
                             if settings_provider else Settings.read(states, config, strict=args.live and enabled))
-                if (executor.reserve_revoked_attempt is not None
-                        and executor.reserve_revoked_attempt == cadence.policy.reserve_attempt.offered_at):
+                revoked = (executor.reserve_revoked_attempt is not None
+                           and executor.reserve_revoked_attempt == cadence.policy.reserve_attempt.offered_at)
+                if revoked:
                     cadence.policy.reserve_attempt.stage = "fallback"
                 proof_reader = getattr(ha, "reserve_split_proof", None)
                 reserve_supported = bool(args.live and enabled and active
                     and callable(proof_reader)
                     and callable(getattr(ha, "service_reserve_guarded", None))
                     and callable(getattr(ha, "set_reserve_split_authorization", None)))
-                plan = cadence.decide(states, now, settings, unit,
-                    monotonic_now=started,
-                    reserve_proof_supported=reserve_supported,
-                    reserve_proof=proof_reader() if reserve_supported
-                        and cadence.policy.reserve_attempt.stage != "idle" else None,
-                    reserve_isolated_at=executor.reserve_split_isolated_at(states, started)
-                        if reserve_supported else None)
+                replay_args = {
+                    "monotonic_now": started,
+                    "reserve_proof_supported": reserve_supported,
+                    "reserve_proof": (proof_reader() if reserve_supported
+                                      and cadence.policy.reserve_attempt.stage != "idle" else None),
+                    "reserve_isolated_at": (executor.reserve_split_isolated_at(states, started)
+                                            if reserve_supported else None),
+                }
+                plan = cadence.decide(states, now, settings, unit, **replay_args)
+                if replay_capture is not None:
+                    try:
+                        from .replay_archive import policy_projection
+                        replay_capture.submit({"at": now.isoformat(), "clock": replay_args,
+                            "reset": reset_before_next_tick, "revoked": revoked, "unit": unit,
+                            "timezone": config.timezone,
+                            "states": states, "settings": settings,
+                            "decision": policy_projection(plan)})
+                    except Exception:
+                        replay_capture.drop("capture_failed")
+                reset_before_next_tick = False
                 if args.live and enabled:
                     preflight(config, states, executor)
                     if getattr(config, "auxiliary_dynamic_stop", False) and config.heater_entity and getattr(ha, "controls", None) is None:
@@ -193,6 +209,7 @@ def run_loop(args, config: Config, *, ha_client=None, stop_event=None, wake_even
                             kind = "Circulation fan" if entity in config.fans.values() else "Climate device"
                             plan.warnings.append(f"{kind} {entity}: startup off command failed; retrying independently")
                         cadence.reset()
+                        reset_before_next_tick = True
                         # The old snapshot predates shutdown. Read again next cycle.
                         report("arming", message="All-off commands sent; awaiting fresh state",
                                failures=failures, **context)
@@ -213,6 +230,7 @@ def run_loop(args, config: Config, *, ha_client=None, stop_event=None, wake_even
                             reason="Controller disabled", cause="disabled")
                     active = False
                     cadence.reset()
+                    reset_before_next_tick = True
                 elif args.live and states.get(config.entity("heater_owned"), {}).get("state") == "on":
                     # Recover ownership left behind by a previous process, even when disabled.
                     release(ha, executor, event_callback=report,
@@ -241,6 +259,7 @@ def run_loop(args, config: Config, *, ha_client=None, stop_event=None, wake_even
                             reason=f"Controller fault: {exc}", cause="fault", forced=True)
                     active = False
                 cadence.reset()
+                reset_before_next_tick = True
                 faults += 1
                 if args.once:
                     raise

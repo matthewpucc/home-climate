@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_FLOOR
 import logging
@@ -18,7 +18,7 @@ from homeassistant.components.climate.const import DATA_COMPONENT
 from homeassistant.helpers.temperature import display_temp
 from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
 from .handoff import notification_disposition
 from .const import SIGNAL_STATUS
@@ -29,6 +29,7 @@ from .controller.auxiliary_target import AuxiliaryTarget, trusted_auxiliary_stat
 from .controller.window_authorization import WindowAuthorization, check_window_authorization
 from .recovery import RecoveryManager
 from .repair_gate import RepairGate
+from .head_write_fence import capture_head_write, check_head_write
 from .reserve_split_native import ReserveSplitAuthorization, floor_valid as reserve_split_floor_valid
 from .reserve_split_native import proof as read_reserve_split_proof
 
@@ -189,6 +190,7 @@ class NativeAPI:
                 return []
         activation = self._is_activation(path, body)
         actuator = bool(body is not None and path.startswith(("services/climate/", "services/fan/")))
+        head_revision = capture_head_write(self.controls, body.get("entity_id")) if actuator else None
         cooling = self._shared_cooling_request(path, body)
         with self._reserve_split_lock:
             reserve_epoch = self._reserve_split_epoch if cooling else None
@@ -224,7 +226,7 @@ class NativeAPI:
         future = asyncio.run_coroutine_threadsafe(
             self._async_request(path, body, deadline, generation=generation, dispatch=dispatch,
                                 repair_epoch=repair_epoch, off_queue_deadline=off_queue_deadline,
-                                mode_recovery_reason=mode_recovery_reason), self.hass.loop
+                                mode_recovery_reason=mode_recovery_reason, head_revision=head_revision), self.hass.loop
         )
         try:
             wait = (max(0, deadline - time.monotonic()) if bounded_activation or proof_read else
@@ -488,7 +490,8 @@ class NativeAPI:
         return result
 
     async def _async_request(self, path, body, deadline, *, generation=None, dispatch=None,
-                             repair_epoch=None, off_queue_deadline=None, mode_recovery_reason=None):
+                             repair_epoch=None, off_queue_deadline=None, mode_recovery_reason=None,
+                             head_revision=None):
         # Cancelling the worker's future is not enough: a queued coroutine can
         # start before its cancellation callback when the loop resumes.
         dispatch_deadline = (off_queue_deadline if off_queue_deadline is not None and not self.stop_event.is_set()
@@ -558,7 +561,8 @@ class NativeAPI:
         task = self.hass.async_create_background_task(
             self._async_service_job(path, domain, service, body, deadline, activation,
                                     generation, dispatch, repair_epoch, operation,
-                                    off_queue_deadline=off_queue_deadline, mode_recovery_reason=mode_recovery_reason),
+                                    off_queue_deadline=off_queue_deadline, mode_recovery_reason=mode_recovery_reason,
+                                    head_revision=head_revision),
             "Home Climate device service", eager_start=False)
         self._service_jobs[task] = operation
         if controls is not None:
@@ -639,7 +643,7 @@ class NativeAPI:
 
     async def _async_service_job(self, path, domain, service, body, deadline, activation,
                                   generation, dispatch, repair_epoch, operation, *, off_queue_deadline=None,
-                                  mode_recovery_reason=None):
+                                  mode_recovery_reason=None, head_revision=None):
         if activation and self.stop_event.is_set():
             raise HAStopping("Controller is stopping; activation was not dispatched")
         dispatch_deadline = (off_queue_deadline if off_queue_deadline is not None and not self.stop_event.is_set()
@@ -675,6 +679,8 @@ class NativeAPI:
             if issue or confirming:
                 raise HAActivationDeferred(issue or HEARTBEAT_WAIT_REASON)
             controls.check_activation(body.get("entity_id"), body, generation=generation)
+        if activation and self.config.auxiliary_disabled and body.get("entity_id") == self.config.heater_entity:
+            raise HAActivationDeferred("Auxiliary disabled")
         if activation and self.power_guard is not None:
             # Check on HA's loop immediately before dispatch, not against an old
             # worker snapshot. Off requests always remain allowed.
@@ -716,6 +722,9 @@ class NativeAPI:
                 raise HAActivationDeferred("Fan dispatch requires a current trial reservation")
             self.head_fan_trials.validate_dispatch(dispatch.fan_trial_token,
                                                    body.get("entity_id"), body.get("fan_mode"))
+        # The logical target remains authoritative even if the typed adapter
+        # translated the service/address. Refusal precedes dispatch accounting.
+        check_head_write(controls, body.get("entity_id"), head_revision)
         if dispatch is None and self._shared_cooling_request(path, body):
             with self._reserve_split_lock:
                 if self._reserve_split_epoch:
@@ -974,6 +983,9 @@ class ControllerRuntime:
         self.notification_settings = notification_settings
         self.seasonal_state = None
         self.thermal_storage = None
+        self.replay_archive = None
+        self.replay_archive_error = None
+        self._thermal_alert_unsub = None
         self.head_fan_trials = None
         self.api = NativeAPI(hass, live, self.stop_event, config)
         self.api.heartbeat_notify = self._async_heartbeat_changed
@@ -1051,11 +1063,12 @@ class ControllerRuntime:
                 self.head_fan_trials = HeadFanTrials(self, entry_id)
                 await self.head_fan_trials.async_load()
                 self.api.head_fan_trials = self.head_fan_trials
+                self.controls.head_fan_trials = self.head_fan_trials
             if self.house_policy:
                 from .power_guard import HeaterPowerGuard
                 self.power_guard = HeaterPowerGuard(
                     self.hass, bindings=self.power_bindings, live=self.live, entry_id=entry_id,
-                    notify=self._async_power_guard_changed)
+                    notify=self._async_power_guard_changed, auxiliary_disabled=self.config.auxiliary_disabled)
                 self.api.power_guard = self.power_guard
                 self.power_guard.pending_external_jobs = lambda: (
                     self.api.service_jobs({self.config.heater_entity})
@@ -1093,6 +1106,26 @@ class ControllerRuntime:
         except Exception:
             self.thermal_storage = None
             _LOGGER.warning("Thermal history could not start; control is unaffected", exc_info=True)
+
+        if self.notifications is not None:
+            from .controller.thermal_alerts import CHECK_SECONDS, ThermalRecorderAlerts
+            monitor = ThermalRecorderAlerts(self.notifications)
+
+            @callback
+            def check_thermal_recorder(_now):
+                storage = self.thermal_storage
+                monitor.check(storage.diagnostics if storage else {"status": "unavailable"})
+                replay = self.replay_archive
+                state = replay.capture.diagnostics if replay else {}
+                nearing_cap = (state.get("storage_bytes", 0)*5 >= state.get("storage_cap", 1)*4)
+                self.notifications.update(
+                    "raw_archive_at_risk", bool(self.replay_archive_error or state.get("error") or nearing_cap),
+                    "Home Climate replay archive needs attention",
+                    "Raw replay capture could not start, failed a write, or is above 80% of its local budget. "
+                    "Check Home Climate diagnostics and the NAS collector. Climate control is unaffected.")
+
+            self._thermal_alert_unsub = async_track_time_interval(
+                self.hass, check_thermal_recorder, timedelta(seconds=CHECK_SECONDS))
 
     def _settings(self, states, config, now, strict=False):
         settings = self.comfort.settings(states, config, now, strict=strict)
@@ -1384,15 +1417,32 @@ class ControllerRuntime:
 
     def _run(self):
         error = None
+        archive = None
+        try:
+            from .controller.archive_transport import ArchiveRuntime
+            if not self.config.legacy:
+                archive = ArchiveRuntime.open(
+                    self.hass.config.path("home_climate_archive.json"),
+                    self.hass.config.path(".cache", "house_climate_replay.sqlite"),
+                    self.config)
+            self.replay_archive = archive
+            self.replay_archive_error = None
+        except Exception as exc:
+            self.replay_archive_error = type(exc).__name__
+            _LOGGER.warning("Home Climate replay archive could not start; control is unaffected: %s",
+                            type(exc).__name__)
         try:
             args = SimpleNamespace(live=self.live, once=False, snapshot=None, at=None)
             run_loop(args, self.config, ha_client=self.api,
                      stop_event=self.stop_event, wake_event=self.wake_event, event_callback=self._report,
-                     settings_provider=self._settings if self.comfort else None)
+                     settings_provider=self._settings if self.comfort else None,
+                     replay_capture=archive.capture if archive else None)
         except Exception as exc:
             error = str(exc)
             _LOGGER.exception("Controller worker stopped unexpectedly")
         finally:
+            if archive is not None:
+                archive.close()
             self.hass.loop.call_soon_threadsafe(self._async_finished, error)
 
     @callback
@@ -1609,6 +1659,9 @@ class ControllerRuntime:
             return await self._async_stop(wait_for_ack)
 
     async def _async_stop(self, wait_for_ack):
+        if self._thermal_alert_unsub is not None:
+            self._thermal_alert_unsub()
+            self._thermal_alert_unsub = None
         self.stop_event.set()
         self.wake_event.set()
         self._set_unload_phase("comfort_storage")

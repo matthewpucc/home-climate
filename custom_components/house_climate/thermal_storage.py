@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from .controller.thermal_history import ThermalHistory, digest, encode
+from .controller.thermal_history import ThermalHistory, ThermalHistorySpaceError, digest, encode
 from .controller import thermal_snapshot
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,6 +48,7 @@ class ThermalStorage:
         self._recovered_from_snapshot = False
         self._thread = None
         self._error = None
+        self._error_reason = None
         self._last_commit = None
         self._dropped = 0
         self._committed = 0
@@ -59,7 +60,7 @@ class ThermalStorage:
     @property
     def diagnostics(self):
         return {"status":"closed" if self._closed else "error" if self._error else "recording" if self._last_commit else "starting",
-                "error":self._error,"last_commit":self._last_commit,
+                "error":self._error,"error_reason":self._error_reason,"last_commit":self._last_commit,
                 "queue_depth":self._queue.qsize(),"dropped_records":self._dropped,
                 "committed_records":self._committed,"schema_version":1,
                 "backup_paused":False,
@@ -131,23 +132,29 @@ class ThermalStorage:
                     store.append(self.entry_id,self.session,at,self.regime,payload)
                     self._last_commit = at
                     self._committed += 1
+                    self._error_reason = None
                     self._error = None
 
                 except Exception as exc:
                     self._dropped += 1
-                    error = type(exc).__name__
-                    if self._error != error:
-                        _LOGGER.warning("Thermal evidence storage failed; ordinary control is unaffected: %s", error)
-                    self._error = error
+                    self._record_error(exc, "failed")
                 finally:
                     self._queue.task_done()
         except Exception as exc:
             self._failed = True
-            self._error = type(exc).__name__
-            _LOGGER.warning("Thermal evidence storage unavailable; ordinary control is unaffected: %s", type(exc).__name__)
+            self._record_error(exc, "unavailable")
         finally:
             self._storage_ready.set()
             store.close()
+
+    def _record_error(self, exc, stage):
+        error = "OSError" if isinstance(exc, ThermalHistorySpaceError) else type(exc).__name__
+        reason = exc.reason if isinstance(exc, ThermalHistorySpaceError) else None
+        if (error, reason) != (self._error, self._error_reason):
+            _LOGGER.warning(
+                "Thermal evidence storage %s; ordinary control is unaffected: %s",
+                stage, reason or error)
+        self._error_reason, self._error = reason, error
 
     def _acquire_snapshot_lock(self):
         deadline = time.monotonic() + 60

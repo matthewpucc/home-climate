@@ -18,6 +18,22 @@ Living's heat pump participates normally in shared-system arbitration. The auxil
 
 Low battery inhibits the entire automated Dyson, including circulation. With adequate supply and reserve, heater-only comfort restrictions need not stop eligible fan-only circulation. During an ordinary 60-second heat recovery hold, circulation requires a previously proved native Off, fresh low dedicated load, available supply and no actual fault, cutoff ownership or uncertain work. Low-load evidence must remain current while circulating; lost evidence or supply requests a new native Off. Failed-shutdown, retained ownership and legacy cooldown obligations remain blocking. Critical low-battery notifications remain active during manual ownership.
 
+When Home Climate has observed missing or untrusted battery telemetry, a
+returning low reading does not by itself send a critical low-battery alert.
+Two consecutive, distinct fresh Home Assistant battery reports at or below
+40% qualify the reconnect; one fresh report above 40% resolves the episode
+without a new low-battery alert. A repeated poll of the same timestamp does
+not confirm it, and an intervening invalid report breaks confirmation. If
+telemetry does not qualify within three minutes, Home Climate logs one
+warning per unresolved episode and exposes the fault in guard diagnostics.
+The telemetry fault does not create a notification. A previously confirmed low-battery alert
+stays active until a fresh healthy report. A low reading without an observed
+telemetry interruption still alerts immediately, even if AC turns Off.
+
+This filter only affects notices. It does not change the 40% safety threshold,
+the existing 75-second isolated SOC-dropout grace, or the shutdown and power
+proof rules.
+
 Explicit **Dyson manual takeover** transfers only the auxiliary to the user. It persists across schedules and restarts until explicitly returned; other heads and fans remain automated. During takeover Home Climate does not apply its reserve cutoff or fallback preset to deliberate manual operation. Ordinary app changes do not silently grant takeover. Outstanding jobs and genuine shutdown faults require reconciliation, and takeover never clears saved cut ownership. Return requires supported stop/readiness checks; low reserve can then keep automated heat inhibited without preventing ownership return.
 
 ## Auxiliary startup and target acknowledgement
@@ -69,3 +85,57 @@ For supported Matter dedicated switches, recovery performs one read-only OnOff a
 Auxiliary recovery ownership remains independent of other comfort ownership. Other heads and fans can continue once their own barriers clear. On ordinary exit, restart or fault, configured recovery handoff applies to devices Home Climate owns; a manually owned Dyson is excluded. Genuine unresolved faults can prevent parts of the handoff and require a critical alert rather than false success. A stopped HA process cannot issue commands until service resumes.
 
 See [release acceptance](release-baseline-acceptance.md) and the separately armed [thermal experiment series](thermal-experiment-series.md). Neither installing the integration nor reading those protocols starts an experiment.
+
+### Parking auxiliary equipment
+
+With the dedicated heater outlet already Off, add two top-level fields to the
+private Home Climate bindings and reload the integration through its managed
+lifecycle:
+
+```json
+{
+  "auxiliary_disabled": true,
+  "auxiliary_identity_entity": "fan.example_heater_identity"
+}
+```
+
+The example is a fragment. The identity entity must be the parked heater's own
+registered fan sibling, not a room purifier or the outlet. It supplies
+physical-device separation evidence when the heater's climate entity is missing;
+it is never commanded. A known shared device is still rejected. No automatic
+heater heat, heater fan-only, or positive relay recovery is permitted while parked.
+Shutdown reconciliation and the load and power interlocks remain in place.
+Remove the maintenance setting only once the genuine heater is reachable and
+normal power-guard recovery prerequisites can be satisfied.
+
+### Optional dedicated-meter supply profile
+
+The default remains `power.supply_profile: "bluetti_output"`. The alternate
+`"shelly_meter"` profile is a private bindings setting read at configuration
+load, not a service or live toggle. It requires a dedicated heater relay and
+watt sensor, an explicitly enabled shared AC fallback, and no aggregate stop
+policy. Keep the legacy bindings to allow rollback. The meter must measure the
+heater alone over a path independent of BLUETTI; distinct entity IDs alone
+cannot establish that. Selecting this profile does not unpark the heater.
+
+In this profile, BLUETTI input and output watts are ignored. Fresh battery
+percentage above 40%, available AC On, and a fresh dedicated meter report
+are required. The 75-second isolated battery-dropout grace retains its other
+running-heat and line-voltage conditions and uses positive dedicated heater draw
+instead of BLUETTI output watts.
+
+The guard requests native Off first, then uses the dedicated relay if needed.
+A fresh, post-action dedicated reading below the existing 100 W threshold
+is required for load confirmation. If the dedicated relay opens and its meter
+stops reporting, fresh device-confirmed relay Off is isolation, not a 0 W
+measurement. Home Assistant's cached Off and an accepted command are not
+enough. A fresh post-cut report of 100 W or more contradicts isolation.
+If dedicated isolation remains unverified
+within the bounded stop windows, the guard tries BLUETTI AC Off once and latches
+manual recovery. A reported BLUETTI Off alone never proves that the heater
+stopped. If the Shelly loses power or communications, the cutoff remains
+unverified, and the operator must check locally. A late low report confirms
+low heater draw, not the state of other loads on shared AC. A restart retains
+the latch and does not rely on historical cutoff proof. Shared AC is never
+automatically turned back on. Verify actual reporting cadence and recovery
+behavior with supervised, load-safe commissioning before live use.
