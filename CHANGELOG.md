@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.9.45
 
 - Add an opt-in, administrator-only [read-only thermal history MCP tool](docs/thermal-history.md#optional-read-only-mcp-tool), with bounded access to the current Home Climate entry and no equipment operations.
+
+- Add the opt-in [wall-fed auxiliary relay profile](docs/auxiliary-supply-policy.md#wall-fed-dedicated-relay-profile). Home Climate keeps heater control and cuts the dedicated relay when it cannot confirm shutdown. The profile has no battery or shared AC dependency; existing profiles are unchanged.
 
 ## 0.9.44
 
