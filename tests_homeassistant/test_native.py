@@ -150,20 +150,6 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         self.runtimes.append(runtime)
         return runtime
 
-    async def test_external_auxiliary_is_fenced_from_native_heat_and_off(self):
-        import time
-        heater = self.cfg.heater_entity
-        cfg = replace(self.cfg, heater_entity=None, auxiliary_room=None,
-                      external_auxiliary_entity=heater)
-        api = NativeAPI(self.hass, True, threading.Event(), cfg)
-        for mode in ("heat", "off"):
-            with self.assertRaisesRegex(HAError, "external controller"):
-                await api._async_service_job(
-                    "/services/climate/set_hvac_mode", "climate", "set_hvac_mode",
-                    {"entity_id": heater, "hvac_mode": mode}, time.monotonic() + 5,
-                    mode == "heat", None, None, None, None)
-        self.assertEqual(self.calls, [])
-
     async def test_shadow_worker_reads_real_ha_without_writes_or_signal_handlers(self):
         runtime = self.runner(False)
         with patch("signal.signal", side_effect=AssertionError("Must not replace HA signal handlers")):

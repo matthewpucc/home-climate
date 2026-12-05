@@ -235,7 +235,6 @@ class Config:
     fans: dict[str, str]
     zones: dict[str, Zone]
     heater_entity: str | None = None
-    external_auxiliary_entity: str | None = None
     auxiliary_room: str | None = None
     auxiliary_disabled: bool = False
     auxiliary_identity_entity: str | None = None
@@ -427,11 +426,6 @@ class Config:
         for domain, entities in (("climate", self.climate_entities), ("fan", self.fans.values())):
             if any(not re.fullmatch(domain + r"\.[a-z0-9_]+", entity) for entity in entities):
                 raise ValueError(f"Invalid {domain} entity ID")
-        if self.external_auxiliary_entity is not None and (
-                not isinstance(self.external_auxiliary_entity, str)
-                or not re.fullmatch(r"climate\.[a-z0-9_]+", self.external_auxiliary_entity)
-                or self.heater_entity or self.external_auxiliary_entity in self.heads.values()):
-            raise ValueError("External auxiliary identity must be separate from managed equipment")
         if bool(self.heater_entity) != bool(self.auxiliary_room) or (self.auxiliary_room and self.auxiliary_room not in self.zones):
             raise ValueError("Assign the optional auxiliary heater to a configured room")
         settings = Settings.read({}, self)

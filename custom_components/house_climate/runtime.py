@@ -653,9 +653,6 @@ class NativeAPI:
                 raise HAActivationDeferred("Head service expired before actual dispatch")
             raise HAError(f"Home Assistant native operation expired before dispatch: {path}")
         controls = self.controls
-        if (self.config.external_auxiliary_entity
-                and body.get("entity_id") == self.config.external_auxiliary_entity):
-            raise HAError("The auxiliary heater belongs to an external controller")
         if domain == "fan":
             from .configuration import purifier_identity_issue
             if issue := purifier_identity_issue(self.hass, self.config, body.get("entity_id"),
@@ -761,7 +758,8 @@ class NativeAPI:
                 if not operation.queued_off_started.done():
                     operation.queued_off_started.set_result(off_started_at)
             if (auxiliary_off and self.power_guard is not None
-                    and getattr(self.power_guard, "emergency_fallback_enabled", False) is True):
+                    and (getattr(self.power_guard, "emergency_fallback_enabled", False) is True
+                         or getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True)):
                 operation.observation = controls.observations.record(
                     controls, "off_delegated", command=operation.observation)
                 if not await self.power_guard.async_request_heater_off():
@@ -1067,7 +1065,7 @@ class ControllerRuntime:
                 await self.head_fan_trials.async_load()
                 self.api.head_fan_trials = self.head_fan_trials
                 self.controls.head_fan_trials = self.head_fan_trials
-            if self.house_policy and self.power_bindings is not None:
+            if self.house_policy:
                 from .power_guard import HeaterPowerGuard
                 self.power_guard = HeaterPowerGuard(
                     self.hass, bindings=self.power_bindings, live=self.live, entry_id=entry_id,

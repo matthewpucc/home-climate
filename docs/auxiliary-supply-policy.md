@@ -108,29 +108,6 @@ Shutdown reconciliation and the load and power interlocks remain in place.
 Remove the maintenance setting only once the genuine heater is reachable and
 normal power-guard recovery prerequisites can be satisfied.
 
-### Handing off auxiliary control to a separate system
-
-A house that no longer uses Home Climate to control its auxiliary device can
-set top-level `"auxiliary_external": true` in its private bindings. Keep the
-`heater` entity as an identity reference so its sibling fan cannot be treated
-as a separate purifier. Remove the `power` block and remove
-`auxiliary_disabled` (parking still uses the original power guard). Existing
-bindings are unaffected unless explicitly opted in.
-
-Before cutover, safely stop the equipment and verify all old ownership and
-pending commands are released. Retire any old generated auxiliary watchdog
-from the active Home Assistant includes; regenerating a file does not remove
-other copies. The new generated package does not include an auxiliary watchdog.
-Startup refuses known outstanding ownership instead of discarding it. Do not
-delete ownership journals to force the migration.
-
-In external mode, Home Climate does not send commands to the named auxiliary
-thermostat or run its power guard. The separately installed controller is
-responsible for safe operation and shutdown. This setting is not an
-acknowledgement of an existing fault and does not authorize remote or
-unattended use of equipment. Review the loss of the original independent
-cutoff before commissioning the replacement control path.
-
 ### Optional dedicated-meter supply profile
 
 The default remains `power.supply_profile: "bluetti_output"`. The alternate
@@ -162,3 +139,43 @@ low heater draw, not the state of other loads on shared AC. A restart retains
 the latch and does not rely on historical cutoff proof. Shared AC is never
 automatically turned back on. Verify actual reporting cadence and recovery
 behavior with supervised, load-safe commissioning before live use.
+
+### Wall-fed dedicated relay profile
+
+For a wall-fed, dedicated heater relay, Home Climate continues to own the
+thermostat and sends normal Heat and Off commands. Replace the private
+`power` block with this profile; keep the existing top-level `heater`
+binding. Do not install a second automation that writes heater modes.
+
+```json
+{
+  "supply_profile": "wall_shelly",
+  "heater_switch": "switch.example_dedicated_heater_relay",
+  "heater_power": "sensor.example_dedicated_heater_watts"
+}
+```
+
+Only the dedicated relay and its heater-only watt meter are read. The profile
+does not accept a battery sensor or shared AC bindings and never dispatches
+a shared cutoff. Any external battery reserve rule is outside this profile.
+
+The ordinary stop path sends thermostat Off first. A missing fresh native
+Off acknowledgement or missing/contradictory dedicated low-load evidence
+within the existing five-second stop window requests Shelly Off. The same
+path handles watchdog stops. Only fresh physical relay-Off proof without
+contradictory dedicated load confirms isolation; a silent meter does not
+become a fabricated 0 W reading. If isolation cannot be confirmed, the
+guard keeps the fault latched and asks for local verification.
+
+Relay restoration is manual in this profile. With auxiliary work stopped
+and the cause resolved, the recovery acknowledgement requires source-confirmed
+relay On, a fresh native thermostat Off report and fresh low dedicated watts
+after restoration. The acknowledgement sends no On command. A legacy saved
+cutoff or wiring mismatch is not erased on installation; this same evidence
+is required to acknowledge it after an intentional wiring change.
+
+Before cutover, verify the relay and meter identify the actual dedicated
+heater path. Verify a normal Off acknowledgement and a bounded failed-Off
+cutoff in a supervised non-heating test; then verify the normal controller
+state and independent heat-pump operation. No live migration is performed by
+selecting this example in documentation.

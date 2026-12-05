@@ -73,7 +73,7 @@ def purifier_identity_issue(hass, config, entity, *, activation=True, require_id
     legacy fan rules retain their existing behavior when identity is unknown.
     A known alias also blocks fan Off, which could interrupt manual heating.
     """
-    heaters = {value for value in (config.heater_entity, config.external_auxiliary_entity,
+    heaters = {value for value in (config.heater_entity,
         getattr(controls, "auxiliary_manual_entity", None),
         *getattr(controls, "pending_auxiliaries", ())) if value}
     if not heaters or not isinstance(entity, str) or not entity.startswith("fan."):

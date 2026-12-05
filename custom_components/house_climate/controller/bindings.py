@@ -25,6 +25,10 @@ POWER_ROLES = frozenset({
 })
 
 
+WALL_POWER_ROLES = frozenset({"heater_switch", "heater_power", "supply_profile"})
+WALL_UNBOUND_ROLES = POWER_ROLES - WALL_POWER_ROLES
+
+
 class BindingsError(ValueError):
     """Missing or invalid private wiring must prevent equipment control."""
 
@@ -46,13 +50,13 @@ def _entity(value, domain, label):
 class PowerBindings:
     heater: str
     heater_switch: str | None
-    battery: str
-    circuit_power: str
-    input_power: str
-    output_power: str
+    battery: str | None
+    circuit_power: str | None
+    input_power: str | None
+    output_power: str | None
     heater_current: str | None
-    wall_phase_a_voltage: str
-    wall_phase_b_voltage: str
+    wall_phase_a_voltage: str | None
+    wall_phase_b_voltage: str | None
     emergency_ac_switch: str | None = None
     emergency_ac_fallback_enabled: bool = False
     aggregate_stop_confirmation: AggregateStopConfig | None = None
@@ -63,8 +67,16 @@ class PowerBindings:
     supply_profile: str = "bluetti_output"
 
     def __post_init__(self):
-        if self.supply_profile not in ("bluetti_output", "shelly_meter"):
-            raise BindingsError("power.supply_profile must be bluetti_output or shelly_meter")
+        if self.supply_profile not in ("bluetti_output", "shelly_meter", "wall_shelly"):
+            raise BindingsError("power.supply_profile must be bluetti_output, shelly_meter, or wall_shelly")
+        if self.wall_shelly and (
+                not self.heater_switch or not self.heater_power
+                or any(getattr(self, role) is not None for role in (
+                    "battery", "input_power", "output_power", "heater_current",
+                    "circuit_power", "wall_phase_a_voltage", "wall_phase_b_voltage",
+                    "ac_output_switch", "emergency_ac_switch", "aggregate_stop_confirmation"))
+                or self.emergency_ac_fallback_enabled):
+            raise BindingsError("wall_shelly requires a dedicated relay and watt meter, with no battery or shared AC bindings")
         if self.supply_profile == "shelly_meter" and (
                 not self.heater_power or not self.heater_switch
                 or self.emergency_ac_fallback_enabled is not True or not self.emergency_ac_switch
@@ -89,6 +101,8 @@ class PowerBindings:
         values.pop("emergency_ac_fallback_enabled")
         values.pop("emergency_notify_service")
         for role, value in values.items():
+            if value is None and self.wall_shelly and role in WALL_UNBOUND_ROLES:
+                continue
             if value is None and role in {
                     "heater_switch", "heater_current", "heater_power", "emergency_ac_switch", "ac_output_switch"}:
                 continue
@@ -107,6 +121,10 @@ class PowerBindings:
             raise BindingsError("A direct heater path requires power.emergency_ac_switch")
 
     @property
+    def wall_shelly(self):
+        return self.supply_profile == "wall_shelly"
+
+    @property
     def entity_ids(self):
         return frozenset(value for role, value in asdict(self).items()
                          if role not in {"supply_profile", "aggregate_stop_confirmation", "emergency_ac_fallback_enabled",
@@ -118,6 +136,10 @@ class PowerBindings:
         result = asdict(self)
         if self.supply_profile == "bluetti_output":
             result.pop("supply_profile")
+        if self.wall_shelly:
+            for role in WALL_UNBOUND_ROLES:
+                if result[role] is None:
+                    result.pop(role)
         result.pop("heater")
         result.pop("aggregate_stop_confirmation")
         if self.emergency_ac_switch is None:
@@ -141,14 +163,13 @@ class HouseBindings:
     rooms: Mapping[str, tuple[str | Probe, ...]]
     fans: Mapping[str, str]
     heater: str
-    power: PowerBindings | None
+    power: PowerBindings
     windows: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     outdoor: tuple[OutdoorProbe, ...] = ()
     notifications: NotificationSettings = field(default_factory=NotificationSettings)
     whole_fahrenheit_heads: tuple[str, ...] = ()
     auxiliary_disabled: bool = False
     auxiliary_identity_entity: str | None = None
-    auxiliary_external: bool = False
 
     def __post_init__(self):
         if not all(isinstance(value, Mapping) for value in (self.heads, self.rooms, self.fans, self.windows)):
@@ -174,10 +195,6 @@ class HouseBindings:
             _entity(self.auxiliary_identity_entity, "fan", "auxiliary_identity_entity")
             if self.auxiliary_identity_entity in fans.values():
                 raise BindingsError("The auxiliary identity entity cannot be a circulation fan")
-        if type(self.auxiliary_external) is not bool:
-            raise BindingsError("auxiliary_external must be a boolean")
-        if self.auxiliary_external and (self.auxiliary_disabled or self.power is not None):
-            raise BindingsError("External auxiliary ownership requires removing power bindings and parking mode")
         if self.auxiliary_disabled and (not isinstance(self.power, PowerBindings)
                 or not self.power.heater_switch or not self.auxiliary_identity_entity):
             raise BindingsError("Parking auxiliary heat requires a dedicated heater switch and its physical fan identity")
@@ -240,7 +257,7 @@ class HouseBindings:
                 raise BindingsError("Duplicate window contact in a room")
             # One explicitly mapped opening may affect multiple configured rooms.
             windows[role] = values
-        if not self.auxiliary_external and (not isinstance(self.power, PowerBindings) or self.power.heater != heater):
+        if not isinstance(self.power, PowerBindings) or self.power.heater != heater:
             raise BindingsError("The power guard must control the bound auxiliary heater")
         object.__setattr__(self, "heads", MappingProxyType(heads))
         object.__setattr__(self, "rooms", MappingProxyType(rooms))
@@ -255,19 +272,21 @@ class HouseBindings:
 
     @classmethod
     def from_dict(cls, raw):
-        _keys(raw, {"heads", "rooms", "fans", "heater"}, "Bindings", optional={"power", "auxiliary_external", "windows", "outdoor", "notifications", "whole_fahrenheit_heads",
+        _keys(raw, {"heads", "rooms", "fans", "heater", "power"}, "Bindings", optional={"windows", "outdoor", "notifications", "whole_fahrenheit_heads",
                     "auxiliary_disabled", "auxiliary_identity_entity"})
         _keys(raw["heads"], HEAD_ROLES, "heads")
         _keys(raw["rooms"], ROOM_ROLES, "rooms")
         _keys(raw["fans"], FAN_ROLES, "fans", optional=OPTIONAL_FAN_ROLES)
-        external = raw.get("auxiliary_external", False)
-        if external is True and "power" in raw:
-            raise BindingsError("Remove the power block for external auxiliary ownership")
-        if external is not True:
-            _keys(raw.get("power"), POWER_ROLES, "power",
-              optional={"emergency_ac_switch", "emergency_ac_fallback_enabled",
-                        "aggregate_stop_confirmation", "emergency_notify_service", "heater_power", "ac_output_switch",
-                        "supply_profile"})
+        power_data = raw["power"]
+        wall = isinstance(power_data, dict) and power_data.get("supply_profile") == "wall_shelly"
+        if wall:
+            _keys(power_data, WALL_POWER_ROLES, "power (wall_shelly)",
+                  optional={"emergency_notify_service"})
+        else:
+            _keys(power_data, POWER_ROLES, "power",
+                  optional={"emergency_ac_switch", "emergency_ac_fallback_enabled",
+                            "aggregate_stop_confirmation", "emergency_notify_service", "heater_power", "ac_output_switch",
+                            "supply_profile"})
         for role, selected in raw["rooms"].items():
             if not isinstance(selected, list):
                 raise BindingsError(f"rooms.{role} must list ambient sensor entity IDs")
@@ -277,20 +296,21 @@ class HouseBindings:
         for role, selected in windows.items():
             if not isinstance(selected, list):
                 raise BindingsError(f"windows.{role} must list binary_sensor entity IDs")
-        power_data = dict(raw.get("power") or {})
+        power_data = ({**dict.fromkeys(WALL_UNBOUND_ROLES), **power_data}
+                      if wall else dict(power_data))
         if power_data.get("aggregate_stop_confirmation") is not None:
             try:
                 power_data["aggregate_stop_confirmation"] = AggregateStopConfig.from_dict(
                     power_data["aggregate_stop_confirmation"])
             except (TypeError, ValueError) as exc:
                 raise BindingsError(str(exc)) from None
-        power = None if external is True else PowerBindings(heater=raw["heater"], **power_data)
+        power = PowerBindings(heater=raw["heater"], **power_data)
         outdoor = raw.get("outdoor", [])
         if not isinstance(outdoor, list) or any(not isinstance(item, dict) for item in outdoor):
             raise BindingsError("outdoor must list explicit current-temperature source objects")
         return cls(raw["heads"], raw["rooms"], raw["fans"], raw["heater"], power, windows, outdoor,
                    NotificationSettings.from_dict(raw.get("notifications")), raw.get("whole_fahrenheit_heads", ()),
-                   raw.get("auxiliary_disabled", False), raw.get("auxiliary_identity_entity"), external)
+                   raw.get("auxiliary_disabled", False), raw.get("auxiliary_identity_entity"))
 
     def room_probes(self, room):
         """Resolve legacy IDs and explicit physical-source mappings uniformly."""
@@ -298,15 +318,12 @@ class HouseBindings:
                      for item in self.rooms[room])
 
     def to_dict(self):
+        power = self.power.to_dict()
         result = {"heads": dict(self.heads),
                 "rooms": {role: [({key: value for key, value in asdict(probe).items() if value is not None}
                                   if isinstance(probe, Probe) else probe) for probe in probes]
                           for role, probes in self.rooms.items()},
-                "fans": dict(self.fans), "heater": self.heater}
-        if self.auxiliary_external:
-            result["auxiliary_external"] = True
-        else:
-            result["power"] = self.power.to_dict()
+                "fans": dict(self.fans), "heater": self.heater, "power": power}
         if self.auxiliary_disabled:
             result["auxiliary_disabled"] = True
         if self.auxiliary_identity_entity:

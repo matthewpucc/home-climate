@@ -117,6 +117,7 @@ class PowerReading:
     meter_issue: str | None = None
     diagnostic_issues: tuple = ()
     supply_evidence: str = "unverified"
+    battery_required: bool = True
 
     @property
     def supplying_loads(self):
@@ -125,7 +126,8 @@ class PowerReading:
     @property
     def safe_to_rearm(self):
         return (not self.issue and self.ac_enabled is True
-                and self.battery_percent > BATTERY_RESERVE_PERCENT
+                and (not self.battery_required or (self.battery_percent is not None
+                     and self.battery_percent > BATTERY_RESERVE_PERCENT))
                 and not self.meter_issue
                 and (self.heater_a is None or self.heater_a < 1)
                 and (self.heater_w is None or self.heater_w < HEATER_OFF_MAX_W))
@@ -140,7 +142,7 @@ def _device_feedback(state, now, *, after=None):
 
 
 def _uses_shelly(bindings):
-    return getattr(bindings, "supply_profile", "bluetti_output") == "shelly_meter"
+    return getattr(bindings, "supply_profile", "bluetti_output") in ("shelly_meter", "wall_shelly")
 
 
 def _corroborated_ac(states, bindings, now, *, output_valid, isolated_recovery=False):
@@ -189,10 +191,47 @@ def _corroborated_ac(states, bindings, now, *, output_valid, isolated_recovery=F
     return value, _timestamp(evidence_report), "dedicated_meter_report" if shelly else "corroborating_reports"
 
 
+def _evaluate_wall_power(states, bindings, now):
+    """Only the dedicated wall relay and heater meter authorize this path."""
+    relay, attrs, reported = _state_parts(states.get(bindings.heater_switch))
+    try:
+        relay_report = _timestamp(reported)
+        if relay_report > now + 5 or attrs.get("restored") or attrs.get("assumed_state"):
+            raise ValueError("Untrusted dedicated relay report")
+    except (ValueError, TypeError, OverflowError):
+        relay, relay_report = None, None
+    meter_w, meter_issue = None, None
+    try:
+        meter = states.get(bindings.heater_power)
+        _, attrs, stamp = _state_parts(meter)
+        if attrs.get("restored") or attrs.get("assumed_state"):
+            raise ValueError("Untrusted dedicated watt report")
+        meter_w = _measurement(states, bindings.heater_power, {"W": 1, "kW": 1000}, now)
+        # A low reading from before the last relay closure cannot authorize heat.
+        if relay == "on":
+            switch = states.get(bindings.heater_switch)
+            changed = switch.get("last_changed") if isinstance(switch, dict) else switch.last_changed
+            if not _timestamp(changed) <= _timestamp(stamp) <= now:
+                raise ValueError("Waiting for a dedicated watt report after relay On")
+    except (ValueError, TypeError, OverflowError):
+        meter_w, meter_issue = None, "Fresh dedicated heater watts are required"
+    issue = ("Dedicated heater relay is Off" if relay == "off" else
+             "Dedicated heater relay is unavailable or untrusted" if relay != "on" else
+             meter_issue)
+    return PowerReading(ac_enabled=relay == "on" if relay in ("on", "off") else None,
+                        heater_w=meter_w, issue=issue, meter_issue=meter_issue,
+                        telemetry_missing=relay not in ("on", "off") or bool(meter_issue),
+                        supply_reported_at=relay_report, battery_required=False,
+                        supply_evidence="dedicated_meter_report" if not issue else
+                        "reported_off" if relay == "off" else "unverified")
+
+
 def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=True,
                    isolated_recovery=False):
     """Eligibility uses corroborating supply signals, with no watt ceilings."""
     now = time.time() if now is None else now
+    if bindings.wall_shelly:
+        return _evaluate_wall_power(states, bindings, now)
     values, missing, advisory, meter_issues = {}, [], [], []
     specs = (
         ("battery_percent", bindings.battery, {"%": 1}, BATTERY_MAX_AGE_SECONDS, missing),
@@ -264,7 +303,8 @@ class HeaterPowerGuard:
                                 "output_power", "heater_current", "heater_power",
                                 "wall_phase_a_voltage", "wall_phase_b_voltage"))):
             entity = getattr(bindings, role, None)
-            if entity is None and role in ("heater_switch", "heater_current", "heater_power"):
+            if entity is None and (role in ("heater_switch", "heater_current", "heater_power")
+                    or bindings.wall_shelly and role not in ("heater", "heater_switch", "heater_power")):
                 continue
             if not isinstance(entity, str) or not entity.startswith(domain + "."):
                 raise ValueError(f"Invalid {role} power binding")
@@ -514,6 +554,10 @@ class HeaterPowerGuard:
         return self._emergency_enabled
 
     @property
+    def dedicated_wall_shutdown_enabled(self):
+        return self.bindings.wall_shelly
+
+    @property
     def blocked(self):
         return (self._blocked or self._soc_loss_started is not None
                 or self._closing or self._closed or bool(self._persistence_error)
@@ -677,6 +721,8 @@ class HeaterPowerGuard:
                 self._soc_grace_snapshot_until = None
 
     def _soc_grace_reading(self, states, reading, now):
+        if self.bindings.wall_shelly:
+            return reading, False
         """Qualify an isolated dropout, or hand the fault to normal shutdown."""
         if self._soc_grace_eligible is None:
             return reading, False
@@ -1024,6 +1070,8 @@ class HeaterPowerGuard:
 
     def _reserve_alert_observe(self, state, now):
         """Qualify notifications only; never grant or retain heat authorization."""
+        if self.bindings.wall_shelly:
+            return
         value, stamp = self._soc_bound_value(state, now)
         if value is None:
             self._reserve_alert_note_loss(now)
@@ -1154,7 +1202,7 @@ class HeaterPowerGuard:
                 "circuit_power_w": r.circuit_w, "elite_input_w": r.input_w,
                 "elite_output_w": r.output_w, "battery_percent": r.battery_percent,
                 "battery_telemetry_fault": self._battery_telemetry_fault(),
-                "battery_reserve_percent": BATTERY_RESERVE_PERCENT,
+                "battery_reserve_percent": None if self.bindings.wall_shelly else BATTERY_RESERVE_PERCENT,
                 "heater_current_a": r.heater_a, "heater_power_w": r.heater_w,
                 "input_budget_w": r.input_budget_w,
                 "branch_current_measured": False, "live": self.live}
@@ -2045,6 +2093,8 @@ class HeaterPowerGuard:
     async def async_supervised_recovery(self, *, confirm=False, operator_present=False,
                                         local_cutoff_available=False):
         """One explicit supervised attempt from an exhausted guard-owned cutoff."""
+        if self.bindings.wall_shelly:
+            raise RuntimeError("Wall relay recovery requires manual restoration and explicit acknowledgement")
         if self.auxiliary_disabled:
             raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         if any(value is not True for value in (confirm, operator_present, local_cutoff_available)):
@@ -2195,6 +2245,8 @@ class HeaterPowerGuard:
 
     async def async_commission_relay(self, *, confirm=False):
         """Explicit supervised maintenance; returns after cut, not after cooldown."""
+        if self.bindings.wall_shelly:
+            raise RuntimeError("Wall relay recovery requires manual restoration and explicit acknowledgement")
         if self.auxiliary_disabled:
             raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         if type(confirm) is not bool or not confirm:
@@ -2300,11 +2352,22 @@ class HeaterPowerGuard:
                 or (self._action_task is not None and not self._action_task.done())
                 or (self._commissioning_task is not None and not self._commissioning_task.done())):
             raise RuntimeError("Wait for all actual heater and AC service jobs to finish")
-        if self._emergency_ac_latched and not self._ac_observed("on", after=self._emergency_ac_request_wall):
+        if self._emergency_ac_latched and not self.bindings.wall_shelly and not self._ac_observed("on", after=self._emergency_ac_request_wall):
             raise RuntimeError("Manually restore and verify AC output before acknowledging recovery")
         state, attrs, reported = _state_parts(self._state(self.bindings.heater))
         barrier = self._manual_recovery_wall or self._emergency_ac_request_wall or 0
-        if retained or (self._shutdown_fault and self._cut_owned):
+        if self.bindings.wall_shelly:
+            if not self._recovery_controller_stopped() or self._store is None:
+                raise RuntimeError("Wait for auxiliary work to stop and for durable heater recovery storage")
+            barrier = max(barrier, self._isolation_after)
+            relay, relay_stamp = _device_feedback(self._state(self.bindings.heater_switch), self._wall_clock(), after=barrier)
+            if relay != "on":
+                raise RuntimeError("Source-confirmed dedicated relay On feedback after recovery is required")
+            changed = self._switch_changed()
+            if changed is None or changed > relay_stamp:
+                raise RuntimeError("Fresh dedicated relay feedback is required")
+            barrier = max(barrier, changed)
+        elif retained or (self._shutdown_fault and self._cut_owned):
             if (self._closing or self._restoring or self._cutting or self._restore_intent
                     or self.commissioning_active or self._commissioning_preparing
                     or self._emergency_service_tasks
@@ -2328,7 +2391,7 @@ class HeaterPowerGuard:
             barrier = max(barrier, changed)
             if not self._commissioning_external_trusted():
                 raise RuntimeError("Trusted electrical reports are required after restart")
-        if self._emergency_ac_latched:
+        if self._emergency_ac_latched and not self.bindings.wall_shelly:
             ac_state = self._state(getattr(self.bindings, "emergency_ac_switch", None))
             changed = (ac_state.get("last_changed") if isinstance(ac_state, dict)
                        else getattr(ac_state, "last_changed", None))
@@ -2346,7 +2409,8 @@ class HeaterPowerGuard:
         if state != "off" or attrs.get("hvac_action") in ("heating", "cooling") or not fresh:
             raise RuntimeError("A fresh thermostat Off report is required after manual recovery")
         if not reading.safe_to_rearm:
-            raise RuntimeError("Fresh, safe electrical readings and battery above 40% are required")
+            raise RuntimeError("Fresh low dedicated heater load is required" if self.bindings.wall_shelly else
+                               "Fresh, safe electrical readings and battery above 40% are required")
         if self._heater_meter_configured and self._heater_meter_stopped(after=barrier) is not True:
             raise RuntimeError(f"Fresh low heater {self._heater_meter()[3]} after restoration is required")
         return barrier, reading
@@ -2388,6 +2452,8 @@ class HeaterPowerGuard:
 
     async def async_approve_restore(self, *, confirm=False):
         """Approve one bounded dedicated-relay recovery; never shared AC On."""
+        if self.bindings.wall_shelly:
+            raise RuntimeError("Wall relay recovery requires manual restoration and explicit acknowledgement")
         if self.auxiliary_disabled:
             raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
         if confirm is not True:
@@ -2607,6 +2673,10 @@ class HeaterPowerGuard:
                 self._start_action(self._followup_shed())
         if self._emergency_ac_latched:
             self._blocked = self._manual_recovery_required = True
+            if self.bindings.wall_shelly:
+                self._reason = "Saved cutoff requires explicit wall-relay recovery acknowledgement"
+                self._publish()
+                return
             if self._emergency_cut_observed() and not self._emergency_service_tasks:
                 if _uses_shelly(self.bindings):
                     self._emergency_ac_status = "heater_load_stopped"
@@ -2760,6 +2830,8 @@ class HeaterPowerGuard:
                 return
             self._reason = ("Heater relay isolated; waiting for stable safe load and recovery cooldown"
                             if isolated is not None else
+                            "Heater held off until dedicated relay and low load are stable for 60 seconds"
+                            if self.bindings.wall_shelly else
                             "Heater held off until battery >40% and verified supply is stable for 60 seconds")
             if not self._restoring and not self._off_confirmed and not self.power_cut_confirmed:
                 self._start_action(self._shed())
@@ -3131,7 +3203,9 @@ class HeaterPowerGuard:
         """One disruptive request per emergency; no AC restore or retry loop."""
         if not self.live or not self._emergency_enabled:
             self._shutdown_confirmation = "unconfirmed"
-            self._reason = "Heater shutdown unconfirmed; shared AC fallback is not enabled"
+            self._reason = ("Heater shutdown and Shelly isolation unconfirmed; verify locally"
+                            if self.bindings.wall_shelly else
+                            "Heater shutdown unconfirmed; shared AC fallback is not enabled")
             return False
         if self._emergency_ac_latched:
             return self._emergency_cut_observed() and not self._emergency_service_tasks

@@ -30,6 +30,21 @@ class PrivateBindingsTests(unittest.TestCase):
         self.assertNotIn("heater", self.raw["power"])
         house_configuration(bindings=self.example).validate(live=True)
 
+    def test_wall_shelly_keeps_native_heater_and_forbids_battery_bindings(self):
+        self.raw["power"] = {"supply_profile": "wall_shelly",
+                             "heater_switch": "switch.example_wall_relay",
+                             "heater_power": "sensor.example_wall_watts"}
+        result = HouseBindings.from_dict(self.raw)
+        self.assertEqual(result.to_dict(), self.raw)
+        self.assertEqual(house_configuration(bindings=result).heater_entity, result.heater)
+        self.assertEqual(result.power.entity_ids, {
+            result.heater, "switch.example_wall_relay", "sensor.example_wall_watts"})
+        for key, value in (("battery", "sensor.example_battery"),
+                           ("ac_output_switch", "switch.example_battery_ac"),
+                           ("emergency_ac_fallback_enabled", True)):
+            with self.subTest(key=key), self.assertRaises(BindingsError):
+                HouseBindings.from_dict({**self.raw, "power": {**self.raw["power"], key: value}})
+
     def test_disabled_auxiliary_requires_a_dedicated_relay_and_separate_witness(self):
         raw = deepcopy(self.raw)
         raw["auxiliary_disabled"] = True
@@ -49,29 +64,6 @@ class PrivateBindingsTests(unittest.TestCase):
         raw["power"]["emergency_ac_switch"] = "switch.example_shared_ac"
         with self.assertRaisesRegex(BindingsError, "dedicated heater switch"):
             HouseBindings.from_dict(raw)
-
-    def test_external_auxiliary_has_identity_but_no_managed_commands_or_power(self):
-        from house_climate.ha_package import package
-        self.raw.pop("power")
-        self.raw["auxiliary_external"] = True
-        external = HouseBindings.from_dict(self.raw)
-        self.assertEqual(external.to_dict(), self.raw)
-        self.assertIsNone(external.power)
-        config = house_configuration(bindings=external)
-        config.validate(live=True)
-        self.assertEqual(config.external_auxiliary_entity, external.heater)
-        self.assertNotIn(external.heater, config.climate_entities)
-        self.assertIsNone(config.heater_entity)
-        self.assertNotIn("automation", package(config))
-
-    def test_external_auxiliary_cannot_retain_internal_power_configuration(self):
-        self.raw["auxiliary_external"] = True
-        with self.assertRaisesRegex(BindingsError, "Remove the power block"):
-            HouseBindings.from_dict(self.raw)
-        self.raw.pop("power")
-        self.raw["auxiliary_disabled"] = True
-        with self.assertRaises(BindingsError):
-            HouseBindings.from_dict(self.raw)
 
     def test_no_implicit_device_fallback_in_policy_or_file_loader(self):
         with self.assertRaises(BindingsError):
