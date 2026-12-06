@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.46
+
+- Accept independent switch and power sensor bindings for wall-fed auxiliary heat with no profile tag required. Manual recovery can use a fresh relay On transition followed by fresh native thermostat Off and low watts. Physical cutoff confirmation is unchanged.
+
 ## 0.9.45
 
 - Add an opt-in, administrator-only [read-only thermal history MCP tool](docs/thermal-history.md#optional-read-only-mcp-tool), with bounded access to the current Home Climate entry and no equipment operations.

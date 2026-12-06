@@ -123,6 +123,48 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.guard.power_cut_confirmed)
         self.assertIn("isolation unconfirmed", self.guard.diagnostics["reason"])
 
+    async def test_wall_generic_switch_still_cuts_without_a_device_reader(self):
+        await self.use_wall_guard()
+        self.guard.async_read_recovery_feedback = None
+        self.ignore_climate = True
+        self.hass.states.async_set(B.heater, "heat", {"hvac_action": "heating"})
+        self.assertFalse(await self.guard.async_request_heater_off())
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertIn(("switch", "turn_off", {"entity_id": B.heater_switch}), self.calls)
+        self.assertFalse(self.guard.power_cut_confirmed)
+
+    async def test_wall_generic_switch_and_meter_recover_after_manual_restore(self):
+        await self.use_wall_guard()
+        self.guard.async_read_recovery_feedback = None
+        self.guard.recovery_controller_off = lambda: True
+        self.guard._store = Mock(async_save=AsyncMock())
+        self.use_source_clock()
+        self.guard._manual_recovery_required = self.guard._identity_mismatch = True
+        self.guard._manual_recovery_wall = self.origin
+        watts = self.guard.bindings.heater_power
+        with self.assertRaisesRegex(RuntimeError, "relay On transition"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(1, {B.heater_switch: ("off", {})}, only=(B.heater_switch,))
+        await self.report(2, {B.heater_switch: ("on", {"assumed_state": True})},
+                          only=(B.heater_switch,))
+        with self.assertRaisesRegex(RuntimeError, "relay On transition"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(3, {B.heater_switch: ("off", {})}, only=(B.heater_switch,))
+        await self.report(4, {B.heater_switch: ("on", {})}, only=(B.heater_switch,))
+        with self.assertRaisesRegex(RuntimeError, "fresh thermostat Off"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(5, {B.heater: ("off", {"hvac_action": "off"})}, only=(B.heater,))
+        with self.assertRaisesRegex(RuntimeError, "Fresh low dedicated heater load"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(6, {watts: ("1", {"unit_of_measurement": "W"})}, only=(watts,))
+        self.guard.async_read_recovery_feedback = AsyncMock(return_value="off")
+        with self.assertRaisesRegex(RuntimeError, "contradicts"):
+            await self.guard.async_acknowledge_emergency()
+        self.guard.async_read_recovery_feedback = None
+        self.assertTrue(await self.guard.async_acknowledge_emergency())
+        self.assertFalse(self.guard.diagnostics["binding_identity_mismatch"])
+        self.assertEqual(self.calls, [])
+
     def use_source_clock(self):
         """Advance actual HA report timestamps without sleeping for qualification."""
         self.origin = round(datetime.now(timezone.utc).timestamp(), 3)

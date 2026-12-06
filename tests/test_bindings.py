@@ -45,6 +45,21 @@ class PrivateBindingsTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(BindingsError):
                 HouseBindings.from_dict({**self.raw, "power": {**self.raw["power"], key: value}})
 
+    def test_wall_relay_infers_two_independent_entity_bindings(self):
+        block = {"heater_switch": "switch.relay_in_one_integration",
+                 "heater_power": "sensor.watts_in_another_integration"}
+        self.raw["power"] = block
+        result = HouseBindings.from_dict(self.raw)
+        self.assertTrue(result.power.wall_relay)
+        self.assertEqual(result.power.heater_switch, block["heater_switch"])
+        self.assertEqual(result.power.heater_power, block["heater_power"])
+        self.assertEqual(HouseBindings.from_dict(result.to_dict()), result)
+        for invalid in ({"heater_power": block["heater_power"]},
+                        {**block, "battery": "sensor.battery"},
+                        {**block, "heater_power": "switch.not_a_meter"}):
+            with self.subTest(invalid=invalid), self.assertRaises(BindingsError):
+                HouseBindings.from_dict({**self.raw, "power": invalid})
+
     def test_disabled_auxiliary_requires_a_dedicated_relay_and_separate_witness(self):
         raw = deepcopy(self.raw)
         raw["auxiliary_disabled"] = True
