@@ -174,6 +174,118 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.guard.diagnostics["binding_identity_mismatch"])
         self.assertEqual(self.calls, [])
 
+    async def test_wall_recovery_with_live_watchdog_recuts_relay_before_evidence(self):
+        """Reproduce the wiring migration lockout with the actual observer running."""
+        await self.use_wall_guard()
+        self.use_source_clock()
+        self.guard.recovery_controller_off = lambda: True
+        self.guard._store = Mock(async_save=AsyncMock())
+        self.guard._manual_recovery_required = self.guard._identity_mismatch = True
+        self.guard._latched = self.guard._shutdown_fault = True
+        self.guard._manual_recovery_wall = self.origin
+        self.ignore_climate = True
+        watts = self.guard.bindings.heater_power
+        await self.report(1, {B.heater_switch: ("off", {}),
+                              B.heater: ("unavailable", {}),
+                              watts: ("unavailable", {})}, only=(B.heater_switch, B.heater, watts))
+        self.guard.async_start()
+        await self.hass.async_block_till_done()
+        self.calls.clear()
+
+        await self.report(2, {B.heater_switch: ("on", {})}, only=(B.heater_switch,))
+        await asyncio.sleep(.1)
+        await self.hass.async_block_till_done()
+
+        self.assertIn(("switch", "turn_off", {"entity_id": B.heater_switch}), self.calls)
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertFalse(any(domain == "switch" and service == "turn_on"
+                             for domain, service, _ in self.calls))
+
+    async def arm_live_wall_recovery(self, *, direct_read=True):
+        await self.use_wall_guard()
+        if not direct_read:
+            self.guard.async_read_recovery_feedback = None
+        self.use_source_clock()
+        self.guard.recovery_controller_off = lambda: True
+        self.guard._store = Mock(async_save=AsyncMock())
+        self.guard._manual_recovery_required = self.guard._identity_mismatch = True
+        self.guard._latched = self.guard._shutdown_fault = True
+        self.guard._manual_recovery_wall = self.origin
+        self.ignore_climate = True
+        meter = self.guard.bindings.heater_power
+        await self.report(1, {B.heater_switch: ("off", {}),
+                              B.heater: ("unavailable", {}),
+                              meter: ("unavailable", {})}, only=(B.heater_switch, B.heater, meter))
+        self.guard.async_start()
+        await asyncio.sleep(.08)
+        await self.hass.async_block_till_done()
+        self.calls.clear()
+        await self.guard.async_supervised_recovery(
+            confirm=True, operator_present=True, local_cutoff_available=True)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "armed")
+        self.assertTrue(self.guard._store.async_save.await_args.args[0]["manual_recovery_required"])
+        await self.report(2, {B.heater_switch: ("on", {})}, only=(B.heater_switch,))
+        return meter
+
+    async def test_wall_window_waits_for_real_off_and_power_then_acknowledges(self):
+        meter = await self.arm_live_wall_recovery(direct_read=False)
+        await asyncio.sleep(.15)
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "on")
+        with self.assertRaises(HAActivationDeferred):
+            self.guard.check_activation(B.heater, {"hvac_mode": "heat"})
+        with self.assertRaisesRegex(RuntimeError, "verified feedback"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(3, {B.heater: ("off", {"hvac_action": "off"}),
+                              meter: ("1", {"unit_of_measurement": "W"})}, only=(B.heater, meter))
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "ready")
+        self.assertTrue(await self.guard.async_acknowledge_emergency())
+        self.assertFalse(self.guard.diagnostics["manual_recovery_required"])
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "passed")
+        self.assertEqual(self.calls, [])
+
+    async def test_wall_window_timeout_with_missing_meter_recuts_and_retains_lockout(self):
+        await self.arm_live_wall_recovery()
+        await self.report(91, {B.heater: ("off", {"hvac_action": "off"})}, only=(B.heater,))
+        await asyncio.sleep(.2)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertFalse(any(s == "turn_on" for _, s, _ in self.calls))
+
+    async def test_wall_window_high_load_recuts_even_before_native_report(self):
+        meter = await self.arm_live_wall_recovery()
+        await self.report(3, {meter: ("300", {"unit_of_measurement": "W"})}, only=(meter,))
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")
+        self.assertIn("load above", self.guard.diagnostics["supervised_recovery"]["reason"])
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+
+    async def test_wall_window_losing_verified_meter_recuts_and_rejects_ack(self):
+        meter = await self.arm_live_wall_recovery()
+        await self.report(3, {B.heater: ("off", {"hvac_action": "off"}),
+                              meter: ("1", {"unit_of_measurement": "W"})}, only=(B.heater, meter))
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "ready")
+        await self.report(4, {meter: ("unavailable", {})}, only=(meter,))
+        await asyncio.sleep(.15)
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")
+        with self.assertRaises(RuntimeError):
+            await self.guard.async_acknowledge_emergency()
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+
+    async def test_wall_window_reload_recuts_and_does_not_rearm(self):
+        await self.arm_live_wall_recovery()
+        await self.guard.async_close()
+        await asyncio.sleep(.1)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertTrue(self.guard._saved_state()["manual_recovery_required"])
+        self.assertFalse(self.guard._saved_state()["supervised_recovery"]["active"])
+
     def use_source_clock(self):
         """Advance actual HA report timestamps without sleeping for qualification."""
         self.origin = round(datetime.now(timezone.utc).timestamp(), 3)

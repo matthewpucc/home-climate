@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.47
+
+- Add a bounded, operator-supervised recovery window for a latched wall-fed auxiliary relay. The operator restores the relay locally; Home Climate keeps heat blocked until fresh native Off and low watts are verified and acknowledged. Timeout or contradictory feedback retains the lockout and requests relay Off where needed. No automated relay On, shared AC, or battery dependency.
+
 ## 0.9.46
 
 - Accept independent switch and power sensor bindings for wall-fed auxiliary heat with no profile tag required. Manual recovery can use a fresh relay On transition followed by fresh native thermostat Off and low watts. Physical cutoff confirmation is unchanged.
