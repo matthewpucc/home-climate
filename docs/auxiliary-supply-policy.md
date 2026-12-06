@@ -171,8 +171,9 @@ become a fabricated 0 W reading. If isolation cannot be confirmed, the
 guard keeps the fault latched and asks for local verification.
 
 Relay restoration is manual in this profile. With auxiliary work stopped
-and the cause resolved, recovery accepts a fresh manual relay On transition
-or a fresh source-confirmed On reading. Both paths require a fresh native
+and the cause resolved, recovery accepts a fresh observed manual relay Off
+→ On transition or a fresh source-confirmed On reading. A reconnect or
+initial publication of On is not a transition from Off. Both paths require a fresh native
 thermostat Off report and fresh low dedicated watts after restoration. The acknowledgement sends no On command. A legacy saved
 cutoff or wiring mismatch is not erased on installation; this same evidence
 is required to acknowledge it after an intentional wiring change.

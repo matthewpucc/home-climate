@@ -141,7 +141,16 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.use_source_clock()
         self.guard._manual_recovery_required = self.guard._identity_mismatch = True
         self.guard._manual_recovery_wall = self.origin
+        self.guard._cut_owned = True
+        self.guard._schedule_check = Mock()  # Isolate integration events from the watchdog.
+        self.guard.async_start()
         watts = self.guard.bindings.heater_power
+        with self.assertRaisesRegex(RuntimeError, "relay On transition"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(.1, {B.heater_switch: ("unavailable", {})}, only=(B.heater_switch,))
+        await self.report(.2, {B.heater_switch: ("on", {})}, only=(B.heater_switch,))
+        await self.report(.3, {B.heater: ("off", {"hvac_action": "off"}),
+                              watts: ("1", {"unit_of_measurement": "W"})}, only=(B.heater, watts))
         with self.assertRaisesRegex(RuntimeError, "relay On transition"):
             await self.guard.async_acknowledge_emergency()
         await self.report(1, {B.heater_switch: ("off", {})}, only=(B.heater_switch,))

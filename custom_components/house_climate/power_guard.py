@@ -380,6 +380,7 @@ class HeaterPowerGuard:
         # Keep observed isolation separate from electrical sample freshness;
         # never persist this process-local continuity proof across a restart.
         self._isolation_after = self._wall_clock()
+        self._wall_manual_relay_on = None
         self._isolation_report = None
         self._isolation_changed = None
         self._isolation_revision = 0
@@ -1438,7 +1439,21 @@ class HeaterPowerGuard:
             if _event and _event.data.get("entity_id") == self.bindings.heater_switch:
                 state = _event.data.get("new_state")
                 value, attrs, _ = _state_parts(state)
-                old_value, _, _ = _state_parts(_event.data.get("old_state"))
+                old_value, old_attrs, _ = _state_parts(_event.data.get("old_state"))
+                recovery_edge = None
+                if self.bindings.wall_relay:
+                    if (old_value == "off" and value == "on"
+                            and not (old_attrs.get("assumed_state") or old_attrs.get("restored")
+                                     or attrs.get("assumed_state") or attrs.get("restored"))
+                            and (self._manual_recovery_required or self._emergency_ac_latched)
+                            and self._recovery_controller_stopped()
+                            and not (self._cutting or self._restoring or self._service_tasks
+                                     or self._positive_tasks or self._compensation_pending)):
+                        edge = self._switch_changed(state)
+                        if edge is not None and edge > self._isolation_after:
+                            recovery_edge = edge
+                    if old_value != "on" or value != "on" or attrs.get("assumed_state") or attrs.get("restored"):
+                        self._wall_manual_relay_on = None
                 if (self.commissioning_active and not self._cutting and not self._restoring
                         and (attrs.get("restored") or attrs.get("assumed_state")
                              or (value != "on" if self._commissioning_preparing else value != "off"))):
@@ -1455,6 +1470,8 @@ class HeaterPowerGuard:
                     # A force-updated identical Off is new feedback, not an
                     # intervening On. Known bad events are fenced separately.
                     self._isolation_changed = self._switch_changed(state)
+                if recovery_edge is not None:
+                    self._wall_manual_relay_on = recovery_edge, self._isolation_revision
                 if (self._restoring and not self._cutting
                         and ((old_value == "on" and value == "off")
                              or (value == "on" and not self._restore_on_requested))):
@@ -2350,11 +2367,13 @@ class HeaterPowerGuard:
         value, attrs, reported = _state_parts(state)
         now = self._wall_clock()
         changed = self._switch_changed(state)
-        physical, stamp = _device_feedback(state, now, after=barrier)
+        physical_barrier = max(barrier, self._isolation_after)
+        physical, stamp = _device_feedback(state, now, after=physical_barrier)
         if physical == "on" and changed is not None and changed <= stamp <= now:
-            return max(barrier, changed)
+            return max(physical_barrier, changed)
         if (value != "on" or attrs.get("restored") or attrs.get("assumed_state")
-                or changed is None or not barrier < changed <= now):
+                or changed is None or not barrier < changed <= now
+                or self._wall_manual_relay_on != (changed, self._isolation_revision)):
             raise RuntimeError("A fresh dedicated relay On transition after manual recovery is required")
         try:
             stamp = _timestamp(reported)
@@ -2386,7 +2405,7 @@ class HeaterPowerGuard:
         if self.bindings.wall_relay:
             if not self._recovery_controller_stopped() or self._store is None:
                 raise RuntimeError("Wait for auxiliary work to stop and for durable heater recovery storage")
-            barrier = self._wall_recovery_relay_boundary(max(barrier, self._isolation_after))
+            barrier = self._wall_recovery_relay_boundary(barrier)
         elif retained or (self._shutdown_fault and self._cut_owned):
             if (self._closing or self._restoring or self._cutting or self._restore_intent
                     or self.commissioning_active or self._commissioning_preparing
