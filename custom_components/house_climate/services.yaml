@@ -37,12 +37,13 @@ approve_heater_restore:
 supervised_heater_restore:
   name: Run one supervised heater recovery from lockout
   description: >-
-    Attempt one guarded restoration after the ordinary retry limit, using the matching
-    isolated dedicated relay and trusted watt meter. Requires live permission and the
-    comfort controller stopped, with shared AC fallback already disabled. Remain
-    beside the heater with a local cutoff for the entire attempt; the heater can
-    draw power before the first meter report. Does not request heat or switch shared
-    AC. No automatic retries.
+    On the wall-relay profile, arm a 90-second supervised window for manual
+    relay restoration. Once armed, the operator must restore the dedicated relay
+    locally, and acknowledge only after the guard shows verified native Off and
+    low watts. Other profiles attempt one guarded restoration after the retry
+    limit with the comfort controller stopped. Remain beside the heater with a
+    local cutoff throughout; the heater can draw power before its first report.
+    Does not request heat or switch shared AC. No automatic retries.
   fields:
     confirm:
       name: Confirm one supervised recovery attempt

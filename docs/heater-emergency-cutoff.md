@@ -511,6 +511,28 @@ If recovery changed, data expired or cleanup began while storage was waiting,
 the guard retains inhibition in memory and storage and rejects the old
 acknowledgement. No shared-AC On command is issued by this process.
 
+### Supervised wall-relay recovery
+
+A wall relay with a latched shutdown fault may need time for a cold-starting
+thermostat and meter to report. The regular shutdown retry otherwise recuts the
+relay before either startup report arrives. With the operator beside the heater
+and able to cut it locally, use **Run one supervised heater recovery from
+lockout**. Start with the dedicated relay locally verified Off and no pending
+auxiliary work. Do not treat a lamp-only test as proof of heater Off.
+
+The action opens one 90-second window; it does not turn on the relay or request
+heat. Once **Heater power guard** reports `supervised_recovery.status: armed`,
+the operator may restore the relay locally. It must report a trusted manual
+Off-to-On transition. Only after it shows `ready` may the operator press
+**Acknowledge heater power recovery**. Fresh native mode Off and low dedicated
+watts after that transition are still required. Normal cooldown applies.
+
+High draw, active heating, contradictory relay feedback, loss of verified
+evidence, or timeout keeps the latch and requests dedicated relay Off where
+needed. Restart never restores the window. Software cannot guarantee the relay
+cut during a power or network failure, so local supervision is required. This
+path does not power-cycle a battery or use shared AC.
+
 ### Dedicated outlet recovery
 
 If a saved dedicated cutoff claim survives a restart while its relay is already
