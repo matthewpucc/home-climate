@@ -380,6 +380,7 @@ class HeaterPowerGuard:
         # Keep observed isolation separate from electrical sample freshness;
         # never persist this process-local continuity proof across a restart.
         self._isolation_after = self._wall_clock()
+        self._wall_manual_relay_on = None
         self._isolation_report = None
         self._isolation_changed = None
         self._isolation_revision = 0
@@ -1438,7 +1439,21 @@ class HeaterPowerGuard:
             if _event and _event.data.get("entity_id") == self.bindings.heater_switch:
                 state = _event.data.get("new_state")
                 value, attrs, _ = _state_parts(state)
-                old_value, _, _ = _state_parts(_event.data.get("old_state"))
+                old_value, old_attrs, _ = _state_parts(_event.data.get("old_state"))
+                recovery_edge = None
+                if self.bindings.wall_relay:
+                    if (old_value == "off" and value == "on"
+                            and not (old_attrs.get("assumed_state") or old_attrs.get("restored")
+                                     or attrs.get("assumed_state") or attrs.get("restored"))
+                            and (self._manual_recovery_required or self._emergency_ac_latched)
+                            and self._recovery_controller_stopped()
+                            and not (self._cutting or self._restoring or self._service_tasks
+                                     or self._positive_tasks or self._compensation_pending)):
+                        edge = self._switch_changed(state)
+                        if edge is not None and edge > self._isolation_after:
+                            recovery_edge = edge
+                    if old_value != "on" or value != "on" or attrs.get("assumed_state") or attrs.get("restored"):
+                        self._wall_manual_relay_on = None
                 if (self.commissioning_active and not self._cutting and not self._restoring
                         and (attrs.get("restored") or attrs.get("assumed_state")
                              or (value != "on" if self._commissioning_preparing else value != "off"))):
@@ -1455,6 +1470,8 @@ class HeaterPowerGuard:
                     # A force-updated identical Off is new feedback, not an
                     # intervening On. Known bad events are fenced separately.
                     self._isolation_changed = self._switch_changed(state)
+                if recovery_edge is not None:
+                    self._wall_manual_relay_on = recovery_edge, self._isolation_revision
                 if (self._restoring and not self._cutting
                         and ((old_value == "on" and value == "off")
                              or (value == "on" and not self._restore_on_requested))):
@@ -2340,6 +2357,35 @@ class HeaterPowerGuard:
                 and not self._identity_mismatch and not self._manual_recovery_required
                 and not self._emergency_ac_latched and self._switch_observed("on"))
 
+    def _wall_recovery_relay_boundary(self, barrier):
+        """Accept a manual On transition plus separate post-restore evidence.
+
+        Optional device reads also cover a relay whose On state did not
+        transition. Ordinary HA state alone never proves physical cutoff.
+        """
+        state = self._state(self.bindings.heater_switch)
+        value, attrs, reported = _state_parts(state)
+        now = self._wall_clock()
+        changed = self._switch_changed(state)
+        physical_barrier = max(barrier, self._isolation_after)
+        physical, stamp = _device_feedback(state, now, after=physical_barrier)
+        if physical == "on" and changed is not None and changed <= stamp <= now:
+            return max(physical_barrier, changed)
+        if (value != "on" or attrs.get("restored") or attrs.get("assumed_state")
+                or changed is None or not barrier < changed <= now
+                or self._wall_manual_relay_on != (changed, self._isolation_revision)):
+            raise RuntimeError("A fresh dedicated relay On transition after manual recovery is required")
+        try:
+            stamp = _timestamp(reported)
+            if not changed <= stamp <= now or now - stamp > TELEMETRY_MAX_AGE_SECONDS:
+                raise ValueError("stale relay state")
+        except (ValueError, TypeError, OverflowError):
+            raise RuntimeError("Fresh dedicated relay feedback is required") from None
+        # Explicit physical Off evidence cannot be outvoted by cached On.
+        if _device_feedback({"state": "off", "attributes": attrs}, now, after=changed)[0] == "off":
+            raise RuntimeError("Dedicated relay feedback contradicts requested restoration")
+        return changed
+
     def _manual_recovery_evidence(self):
         """Validate current recovery inputs, including after a storage await."""
         retained = self._retained_cut_recovery_pending
@@ -2359,14 +2405,7 @@ class HeaterPowerGuard:
         if self.bindings.wall_relay:
             if not self._recovery_controller_stopped() or self._store is None:
                 raise RuntimeError("Wait for auxiliary work to stop and for durable heater recovery storage")
-            barrier = max(barrier, self._isolation_after)
-            relay, relay_stamp = _device_feedback(self._state(self.bindings.heater_switch), self._wall_clock(), after=barrier)
-            if relay != "on":
-                raise RuntimeError("Source-confirmed dedicated relay On feedback after recovery is required")
-            changed = self._switch_changed()
-            if changed is None or changed > relay_stamp:
-                raise RuntimeError("Fresh dedicated relay feedback is required")
-            barrier = max(barrier, changed)
+            barrier = self._wall_recovery_relay_boundary(barrier)
         elif retained or (self._shutdown_fault and self._cut_owned):
             if (self._closing or self._restoring or self._cutting or self._restore_intent
                     or self.commissioning_active or self._commissioning_preparing
@@ -2441,14 +2480,16 @@ class HeaterPowerGuard:
         if value not in ("on", "off") or state is None:
             return
         current_changed = state.get("last_changed") if isinstance(state, dict) else state.last_changed
-        if (entity != self.bindings.heater_switch or changed != current_changed
-                or _state_parts(state)[0] != value):
+        if entity != self.bindings.heater_switch or changed != current_changed:
             return
+        if _state_parts(state)[0] != value:
+            return value
         # Date evidence conservatively at read dispatch, never at a delayed
         # callback. A relay transition during the read invalidates the reply.
         self._recovery_feedback[entity] = {"state": value,
             "reported_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),
             "last_changed": changed}
+        return value
 
     async def async_approve_restore(self, *, confirm=False):
         """Approve one bounded dedicated-relay recovery; never shared AC On."""
@@ -2512,7 +2553,9 @@ class HeaterPowerGuard:
         return True
 
     async def _acknowledge_emergency(self):
-        await self._refresh_recovery_feedback()
+        observed = await self._refresh_recovery_feedback()
+        if self.bindings.wall_relay and observed == "off":
+            raise RuntimeError("Dedicated relay feedback contradicts requested restoration")
         barrier, reading = self._manual_recovery_evidence()
         generation = self._manual_recovery_generation()
         # Publish/retain inhibition until the prospective cleared state is
@@ -3186,8 +3229,8 @@ class HeaterPowerGuard:
         if dedicated_meter and not self._closed and not self.power_cut_confirmed:
             remaining = deadline - time.monotonic()
             if remaining > 0:
-                # Matter does not expose timestamped physical feedback in the
-                # ordinary HA state. Read OnOff directly; never accept cache.
+                # Physical feedback can be refreshed when a source supports a
+                # direct read. Do not equate a cached switch state with isolation.
                 try:
                     async with asyncio.timeout(remaining):
                         await self._refresh_recovery_feedback()

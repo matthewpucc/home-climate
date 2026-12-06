@@ -149,15 +149,16 @@ binding. Do not install a second automation that writes heater modes.
 
 ```json
 {
-  "supply_profile": "wall_relay",
   "heater_switch": "switch.example_dedicated_heater_relay",
   "heater_power": "sensor.example_dedicated_heater_watts"
 }
 ```
 
-There is no relay brand requirement. The switch integration must provide
-source-confirmed relay state for cutoff and recovery verification. Only the
-dedicated relay and its heater-only watt meter are read. The profile
+Bind one switch and one power sensor for the heater path. They may belong to
+different devices and integrations; neither brand nor protocol is specified.
+An existing explicit `"supply_profile": "wall_relay"` remains valid.
+Source-confirmed relay feedback, when available, can prove physical isolation;
+it is not required to configure or command the switch. The profile
 does not accept a battery sensor or shared AC bindings and never dispatches
 a shared cutoff. Any external battery reserve rule is outside this profile.
 
@@ -170,9 +171,10 @@ become a fabricated 0 W reading. If isolation cannot be confirmed, the
 guard keeps the fault latched and asks for local verification.
 
 Relay restoration is manual in this profile. With auxiliary work stopped
-and the cause resolved, the recovery acknowledgement requires source-confirmed
-relay On, a fresh native thermostat Off report and fresh low dedicated watts
-after restoration. The acknowledgement sends no On command. A legacy saved
+and the cause resolved, recovery accepts a fresh observed manual relay Off
+→ On transition or a fresh source-confirmed On reading. A reconnect or
+initial publication of On is not a transition from Off. Both paths require a fresh native
+thermostat Off report and fresh low dedicated watts after restoration. The acknowledgement sends no On command. A legacy saved
 cutoff or wiring mismatch is not erased on installation; this same evidence
 is required to acknowledge it after an intentional wiring change.
 

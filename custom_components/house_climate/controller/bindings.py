@@ -278,6 +278,12 @@ class HouseBindings:
         _keys(raw["rooms"], ROOM_ROLES, "rooms")
         _keys(raw["fans"], FAN_ROLES, "fans", optional=OPTIONAL_FAN_ROLES)
         power_data = raw["power"]
+        # A complete two-entity block selects the wall profile without a tag.
+        # Legacy or mixed supply blocks still need their existing validation.
+        if (isinstance(power_data, dict) and "supply_profile" not in power_data
+                and {"heater_switch", "heater_power"} <= power_data.keys()
+                and power_data.keys() <= {"heater_switch", "heater_power", "emergency_notify_service"}):
+            power_data = {**power_data, "supply_profile": "wall_relay"}
         wall = isinstance(power_data, dict) and power_data.get("supply_profile") == "wall_relay"
         if wall:
             _keys(power_data, WALL_POWER_ROLES, "power (wall_relay)",
