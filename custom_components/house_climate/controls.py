@@ -95,6 +95,7 @@ class NativeControls:
         self._head_off_receipts = {}
         self._replacement_startup_off = {}
         self._uncertain_device_jobs = set()
+        self._auxiliary_uncertainty_revision = 0
         self.problem = None
         self._auxiliary_off_error = None
         self._stop_log_reason = None
@@ -969,7 +970,8 @@ class NativeControls:
                 or not 0 <= time.monotonic() - self.heartbeat_monotonic
                     <= self.config.heartbeat_timeout_seconds):
             return False
-        return (getattr(guard, "recovery_isolation_confirmed", False) is True
+        return (getattr(guard, "wall_recovery_handles_off", False) is True
+                or getattr(guard, "recovery_isolation_confirmed", False) is True
                 or (not preparing_only
                     and getattr(guard, "recovery_native_off_managed", False) is True))
 
@@ -1108,6 +1110,8 @@ class NativeControls:
         if entity not in (*self.config.climate_entities, *self.config.fans.values()):
             return
         self._uncertain_device_jobs.add(entity)
+        if entity == self.config.heater_entity:
+            self._auxiliary_uncertainty_revision += 1
         self.problem = f"Device service cancelled after dispatch; completion remains uncertain: {entity}"
         self._publish()
         self._schedule_check()
@@ -1630,6 +1634,9 @@ class NativeControls:
                         await self._off(self.config.heater_entity)
             if self.pending_auxiliaries and self.live:
                 for entity in self.pending_auxiliaries:
+                    if (entity == self.config.heater_entity and
+                            getattr(self.power_guard, "wall_recovery_handles_off", False) is True):
+                        continue
                     if (entity not in attempted and not self.stop_jobs({entity})
                             and (not self._is_off(entity) or (entity == self.config.heater_entity
                                 and (self._auxiliary_heat_possible or self.auxiliary_heartbeat_blocked)
@@ -1686,6 +1693,8 @@ class NativeControls:
             job = self._handoff_jobs.get(entity)
             if request.get("uncertain") or (job is not None and job.cancelled() and request.get("dispatched")):
                 self._uncertain_device_jobs.add(entity)
+                if entity == heater:
+                    self._auxiliary_uncertainty_revision += 1
         for entity in self.owned:
             if (self.stop_jobs({entity}) or self.pending_device_jobs({entity})
                     or (entity in self._handoff_jobs and not self._handoff_jobs[entity].done())):
