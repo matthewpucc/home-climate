@@ -6,7 +6,7 @@ This module does not connect, subscribe, request state, or dispatch equipment.
 from collections.abc import Mapping
 from datetime import datetime
 
-from .controller.device_io import Observation, Source
+from .device_io import Observation, Source
 
 
 def decode_heater_report(

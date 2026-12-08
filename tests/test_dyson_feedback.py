@@ -2,8 +2,8 @@
 from datetime import datetime, timedelta, timezone
 import unittest
 
-from custom_components.house_climate.controller.device_io import ClimateDevice, Issue, Source
-from custom_components.house_climate.dyson_feedback import decode_heater_report
+from house_climate.controller.device_io import ClimateDevice, Issue, Source
+from house_climate.dyson_feedback import decode_heater_report
 
 
 NOW = datetime(2026, 12, 8, tzinfo=timezone.utc)

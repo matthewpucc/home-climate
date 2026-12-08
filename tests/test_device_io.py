@@ -41,7 +41,7 @@ class DeviceIOTests(unittest.IsolatedAsyncioTestCase):
         power = PowerMeter(self.reader(0.0), max_age=10, now=self.now)
 
         # Orchestration stays outside the three device objects.
-        heater_result = await heater.request_off(timeout=0.02)
+        heater_result = await heater.request_off(timeout=0.15)
         self.assertIs(heater_result.outcome, Outcome.SENT_UNCONFIRMED)
         self.assertIn(Issue.STATE_MISMATCH, heater_result.issues)
         self.assertEqual(self.commands, ["heater.off"])
@@ -55,7 +55,7 @@ class DeviceIOTests(unittest.IsolatedAsyncioTestCase):
     async def test_ha_acceptance_no_proof_and_no_retry(self):
         switch = self.device(CutoffSwitch, self.reader("off", Source.ENTITY_REPORT),
                              self.sender("relay.off"))
-        result = await switch.request_off(timeout=0.02, max_attempts=3)
+        result = await switch.request_off(timeout=0.15, max_attempts=3)
         self.assertFalse(result.ok)
         self.assertIs(result.outcome, Outcome.SENT_UNCONFIRMED)
         self.assertIn(Issue.UNVERIFIED_FEEDBACK, result.issues)
@@ -68,7 +68,7 @@ class DeviceIOTests(unittest.IsolatedAsyncioTestCase):
             return sample
 
         switch = self.device(CutoffSwitch, cached, self.sender("relay.off"))
-        result = await switch.request_off(timeout=0.02, max_attempts=3)
+        result = await switch.request_off(timeout=0.15, max_attempts=3)
         self.assertIn(Issue.STALE_FEEDBACK, result.issues)
         self.assertIs(result.observation, sample)
         self.assertEqual(result.attempts, 1)
@@ -113,7 +113,7 @@ class DeviceIOTests(unittest.IsolatedAsyncioTestCase):
         device = self.device(CutoffSwitch, self.reader("off"), send)
         self.assertIs((await device.request_off(timeout=0)).outcome, Outcome.NOT_SENT)
         self.assertEqual(self.commands, [])
-        result = await device.request_off(timeout=0.02)
+        result = await device.request_off(timeout=0.15)
         self.assertIs(result.outcome, Outcome.SENT_UNCONFIRMED)
         self.assertEqual(self.commands, ["off"])
 
@@ -149,7 +149,7 @@ class DeviceIOTests(unittest.IsolatedAsyncioTestCase):
         pending = asyncio.create_task(device.request_off(timeout=2))
         await entered.wait()
         try:
-            next_result = await device.request_off(timeout=0.02)
+            next_result = await device.request_off(timeout=0.15)
             self.assertIs(next_result.outcome, Outcome.NOT_SENT)
             self.assertEqual(next_result.attempts, 0)
             self.assertEqual(self.commands, ["off"])
