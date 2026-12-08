@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.49
+
+- Preserve the deployed wall relay recovery changes alongside the new recovery diagnostics. Stop redundant shutdown retries while dedicated relay isolation is verified, without clearing the lockout. During supervised recovery, require the controller's auxiliary state to remain unchanged and reconcile prior command uncertainty only with verified device evidence.
+
 ## 0.9.48
 
 - Report which final check blocked supervised wall relay recovery without changing arming, lockout, or cutoff behavior.

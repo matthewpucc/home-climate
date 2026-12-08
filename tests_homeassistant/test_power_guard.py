@@ -240,6 +240,61 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.guard._supervised_recovery_task)
         self.assertEqual(self.calls, [])
 
+    async def test_wall_arm_accepts_unchanged_retained_uncertainty_without_clearing_it(self):
+        await self.prepare_isolated_wall_recovery()
+        snapshot = (True, 7, 3)
+        self.guard.wall_controller_snapshot = Mock(return_value=snapshot)
+        self.guard.wall_reconcile_uncertainty = AsyncMock()
+        self.guard.recovery_controller_off.return_value = False
+
+        self.assertTrue(await self.guard.async_supervised_recovery(
+            confirm=True, operator_present=True, local_cutoff_available=True))
+        recovery = self.guard.diagnostics["supervised_recovery"]
+        self.assertEqual(recovery["status"], "armed")
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertTrue(self.guard.blocked)
+        self.guard.wall_reconcile_uncertainty.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+
+    async def test_wall_arm_names_snapshot_change_with_retained_uncertainty(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard.wall_controller_snapshot = Mock(return_value=(True, 7, 3))
+        self.guard.wall_reconcile_uncertainty = AsyncMock()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.guard.wall_controller_snapshot.return_value = (True, 8, 3)
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("controller_not_stopped")
+        self.guard.wall_reconcile_uncertainty.assert_not_awaited()
+
+    async def test_wall_arm_rejects_cached_off_if_native_feedback_is_lost_on_save(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard.wall_controller_snapshot = Mock(return_value=(True, 7, 3))
+        self.guard.wall_reconcile_uncertainty = AsyncMock()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.hass.states.async_set(B.heater_switch, "off", {}, force_update=True, timestamp=self.wall[0] + .01)
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("relay_feedback_unconfirmed")
+        self.guard.wall_reconcile_uncertainty.assert_not_awaited()
+
+    async def test_wall_lockout_suppresses_retries_only_during_verified_isolation(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard._blocked = True
+        self.assertTrue(self.guard.wall_recovery_handles_off)
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        watts = self.guard.bindings.heater_power
+        await self.report(2, {watts: ("150", {"unit_of_measurement": "W"})}, only=(watts,))
+        self.assertFalse(self.guard.wall_recovery_handles_off)
+        await self.report(3, {watts: ("unavailable", {})}, only=(watts,))
+        self.hass.states.async_set(B.heater_switch, "off", {}, force_update=True, timestamp=self.wall[0] + .01)
+        self.assertFalse(self.guard.wall_recovery_handles_off)
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+
     async def test_wall_arm_names_failed_persistent_lockout_after_verified_off(self):
         await self.prepare_isolated_wall_recovery()
         self.guard._store.async_save.side_effect = OSError("synthetic failure")
@@ -266,7 +321,9 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         runtime = ControllerRuntime(self.hass, config, True)
         runtime.power_guard = self.guard
         runtime.controls = SimpleNamespace(active=True, _closing=False, _claiming=False,
-                                           auxiliary_inflight=0, stop_jobs=lambda _: ())
+                                           auxiliary_inflight=0, stop_jobs=lambda _: (),
+                                           _auxiliary_uncertainty_revision=0,
+                                           command_generation=lambda _: 0)
         runtime.async_setup_controls = AsyncMock()
         runtime.async_stop = AsyncMock()
         runtime.async_start = AsyncMock()
