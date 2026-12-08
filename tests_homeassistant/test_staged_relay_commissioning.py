@@ -211,9 +211,14 @@ class StagedRelayCommissioningTests(unittest.IsolatedAsyncioTestCase):
         self.publish_off_watts = False
         await self.begin_restore()
         self.native_ready = True
-        await self.tick(1, watts=None, native="off")
-        await asyncio.wait_for(self.native_off_seen.wait(), 1)
-        await self.wait_until(lambda: self.guard.diagnostics["commissioning"].get("phase") == "meter_confirmation")
+        # This test advances the fake meter clock explicitly. Leave real HA
+        # service scheduling enough time for native acknowledgement on CI,
+        # so an acknowledgement timeout cannot mask the meter deadline.
+        with patch.object(power, "RESTORE_ACK_SECONDS", .5):
+            await self.tick(1, watts=None, native="off")
+            await asyncio.wait_for(self.native_off_seen.wait(), 1)
+            await self.wait_until(lambda: self.guard.diagnostics["commissioning"].get("phase")
+                                  == "meter_confirmation")
         await self.tick(31, watts=None)
         await self.assert_failed_off()
 
