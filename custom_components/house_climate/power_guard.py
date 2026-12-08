@@ -1202,7 +1202,8 @@ class HeaterPowerGuard:
                 "persistence_error": self._persistence_error,
                 "commissioning": dict(self._commissioning),
                 "supervised_recovery": (dict(self._supervised_recovery) if self._wall_recovery is None else
-                    {key: self._wall_recovery[key] for key in ("active", "status", "reason")}),
+                    {key: self._wall_recovery[key] for key in ("active", "status", "reason", "failure_code")
+                     if key in self._wall_recovery}),
                 "circuit_power_w": r.circuit_w, "elite_input_w": r.input_w,
                 "elite_output_w": r.output_w, "battery_percent": r.battery_percent,
                 "battery_telemetry_fault": self._battery_telemetry_fault(),
@@ -2145,17 +2146,31 @@ class HeaterPowerGuard:
             "deadline": started + WALL_RECOVERY_WINDOW_SECONDS, "earliest": self._wall_clock(), "edge": None,
         }
         # Persist the unchanged quarantine; the observation window is never restored at boot.
+        failure_code = "relay_feedback_unconfirmed"
         try:
             physical = await self._refresh_recovery_feedback()
+            if physical == "on":
+                failure_code = "relay_feedback_on"
             if physical == "on" or (not fresh_off and physical != "off"):
                 raise RuntimeError("A fresh dedicated relay Off report is required before arming")
-            if (not await self._persist_commissioning() or not window["active"]
-                    or self._closing or not self.live or self.auxiliary_disabled
-                    or self._clock() >= window["deadline"]
-                    or not self._recovery_controller_stopped() or not self._switch_observed("off")):
+            failure_code = "lockout_persistence_failed"
+            if await self._persist_commissioning():
+                failure_code = self._wall_recovery_final_blocker(window)
+            if failure_code is not None:
                 raise RuntimeError("Could not establish wall relay recovery while verified Off")
-        except BaseException:
-            self._fail_wall_recovery("Wall recovery could not be armed")
+        except BaseException as exc:
+            # These are diagnostics on a failed attempt, not new recovery gates.
+            # Keep the first failed predicate and never echo device or store data.
+            code = ("arming_cancelled" if isinstance(exc, asyncio.CancelledError)
+                    else failure_code or "arming_interrupted")
+            window["failure_code"] = code
+            _LOGGER.warning("Wall relay recovery did not arm: %s", code)
+            if window is self._wall_recovery and not window["active"]:
+                # An event may already have failed and published this attempt
+                # while the lockout save was pending.
+                self._publish()
+            else:
+                self._fail_wall_recovery("Wall recovery could not be armed")
             raise
         window.update(status="armed", reason="Waiting for the operator to restore the relay",
                       earliest=self._wall_clock())
@@ -2165,6 +2180,25 @@ class HeaterPowerGuard:
         self._supervised_recovery_task.add_done_callback(
             lambda task: None if task.cancelled() else task.exception())
         return True
+
+    def _wall_recovery_final_blocker(self, window):
+        # Preserve the original short-circuit order: no extra device reads or
+        # controller checks after an earlier prerequisite has failed.
+        if not window["active"]:
+            return "window_interrupted"
+        if self._closing:
+            return "guard_closing"
+        if not self.live:
+            return "guard_not_live"
+        if self.auxiliary_disabled:
+            return "auxiliary_disabled"
+        if self._clock() >= window["deadline"]:
+            return "arming_deadline_expired"
+        if not self._recovery_controller_stopped():
+            return "controller_not_stopped"
+        if not self._switch_observed("off"):
+            return "relay_not_observed_off"
+        return None
 
     def _fail_wall_recovery(self, reason):
         window = self._wall_recovery
