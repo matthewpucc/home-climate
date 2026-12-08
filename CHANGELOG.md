@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.50
+
+- Add offline typed auxiliary device interfaces and a conservative Dyson feedback decoder. These are not wired into the live controller; heater cutoff, recovery, and device bindings are unchanged.
+
 ## 0.9.49
 
 - Preserve the deployed wall relay recovery changes alongside the new recovery diagnostics. Stop redundant shutdown retries while dedicated relay isolation is verified, without clearing the lockout. During supervised recovery, require the controller's auxiliary state to remain unchanged and reconcile prior command uncertainty only with verified device evidence.
