@@ -1079,6 +1079,8 @@ class ControllerRuntime:
                 self.power_guard.async_read_recovery_feedback = lambda entity: async_read_matter_switch(self.hass, entity)
                 self.power_guard.commissioning_controller_off = self._commissioning_controller_off
                 self.power_guard.recovery_controller_off = self._recovery_controller_off
+                self.power_guard.wall_controller_snapshot = self._wall_recovery_controller_snapshot
+                self.power_guard.wall_reconcile_uncertainty = self._wall_reconcile_uncertainty
                 self.power_guard.manual_override = lambda: bool(self.controls and self.controls.auxiliary_manual)
                 self.power_guard.alerts = self.notifications
                 if self.controls is not None:
@@ -1189,16 +1191,48 @@ class ControllerRuntime:
         devices = {*self.config.climate_entities, *self.config.fans.values()}
         return not (self.api.service_jobs(devices) or self.api.uncertain_service_jobs(devices))
 
-    def _recovery_controller_off(self):
-        """Only auxiliary work must be stopped for its explicit recovery."""
+    def _wall_recovery_controller_snapshot(self):
+        """Separate a retained uncertainty from a live or newly dispatched job."""
         controls = self.controls
         if (self.stop_event.is_set() or self._configuration_reload_pending
                 or controls is None or not controls.active or controls._closing or controls._claiming
                 or controls.auxiliary_inflight or self.power_guard is None or not self.power_guard.blocked):
-            return False
-        devices = {self.config.heater_entity}
-        return not (self.api.service_jobs(devices) or self.api.uncertain_service_jobs(devices)
-                    or controls.stop_jobs(devices))
+            return None
+        heater = self.config.heater_entity
+        devices = {heater}
+        if self.api.service_jobs(devices) or controls.stop_jobs(devices):
+            return None
+        return (bool(self.api.uncertain_service_jobs(devices)),
+                controls._auxiliary_uncertainty_revision,
+                controls.command_generation(heater))
+
+    def _recovery_controller_off(self):
+        """Only settled auxiliary work may enter an ordinary recovery."""
+        snapshot = self._wall_recovery_controller_snapshot()
+        return snapshot is not None and not snapshot[0]
+
+    async def _wall_reconcile_uncertainty(self, expected, verify):
+        """After proven Off, durably retire only the same auxiliary uncertainty."""
+        controls = self.controls
+        heater = self.config.heater_entity
+        async with controls._lock:
+            if self._wall_recovery_controller_snapshot() != expected:
+                raise RuntimeError("Auxiliary work changed during recovery")
+            verify()
+            remaining = controls._uncertain_device_jobs - {heater}
+            try:
+                await controls._save(controls.owned, controls.pending_fans,
+                                     uncertain=remaining, verify_write=True)
+                if self._wall_recovery_controller_snapshot() != expected:
+                    raise RuntimeError("Auxiliary work changed during recovery")
+                verify()
+            except BaseException:
+                # Keep the conservative record if proof changed during the write.
+                await controls._save(controls.owned, controls.pending_fans, verify_write=True)
+                raise
+            controls._uncertain_device_jobs.discard(heater)
+            self.api._uncertain_service_entities.discard(heater)
+            return (False, *expected[1:])
 
     def _auxiliary_soc_grace_token(self):
         """Native-loop proof, not a permission to dispatch or renew heat."""

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.49
+
+- Preserve the deployed wall relay recovery changes alongside the new recovery diagnostics. Stop redundant shutdown retries while dedicated relay isolation is verified, without clearing the lockout. During supervised recovery, require the controller's auxiliary state to remain unchanged and reconcile prior command uncertainty only with verified device evidence.
+
+## 0.9.48
+
+- Report which final check blocked supervised wall relay recovery without changing arming, lockout, or cutoff behavior.
+
 ## 0.9.47
 
 - Add a bounded, operator-supervised recovery window for a latched wall-fed auxiliary relay. The operator restores the relay locally; Home Climate keeps heat blocked until fresh native Off and low watts are verified and acknowledged. Timeout or contradictory feedback retains the lockout and requests relay Off where needed. No automated relay On, shared AC, or battery dependency.

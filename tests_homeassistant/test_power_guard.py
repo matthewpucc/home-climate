@@ -2,14 +2,20 @@
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from custom_components.house_climate.controller.bindings import example_bindings
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
+import custom_components.house_climate as integration
 from custom_components.house_climate import power_guard as power
+from custom_components.house_climate.const import DOMAIN
+from custom_components.house_climate.house_policy import house_configuration
+from custom_components.house_climate.runtime import ControllerRuntime
 from custom_components.house_climate.controller.ha import HAActivationDeferred
 
 B = example_bindings().power
@@ -201,6 +207,196 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
         self.assertFalse(any(domain == "switch" and service == "turn_on"
                              for domain, service, _ in self.calls))
+
+    async def prepare_isolated_wall_recovery(self):
+        """Fixture for the late arm gate: relay Off, heater and meter silent."""
+        await self.use_wall_guard()
+        self.use_source_clock()
+        self.guard.recovery_controller_off = Mock(return_value=True)
+        self.guard._store = Mock(async_save=AsyncMock())
+        self.guard._manual_recovery_required = self.guard._identity_mismatch = True
+        self.guard._latched = self.guard._shutdown_fault = True
+        self.guard._manual_recovery_wall = self.origin
+        meter = self.guard.bindings.heater_power
+        await self.report(1, {B.heater_switch: ("off", {}),
+                              B.heater: ("unavailable", {}),
+                              meter: ("unavailable", {})}, only=(B.heater_switch, B.heater, meter))
+        self.calls.clear()
+
+    async def assert_unarmed_wall_recovery(self, code,
+                                           message="Could not establish wall relay recovery while verified Off"):
+        with self.assertLogs(power.__name__, level="WARNING") as logs:
+            with self.assertRaisesRegex(RuntimeError, message):
+                await self.guard.async_supervised_recovery(
+                    confirm=True, operator_present=True, local_cutoff_available=True)
+        self.assertIn(f"Wall relay recovery did not arm: {code}", "\n".join(logs.output))
+        recovery = self.guard.shutdown_observations.guard_current["supervised_recovery"]
+        self.assertEqual(recovery["failure_code"], code)
+        self.assertEqual(recovery["status"], "failed")
+        self.assertFalse(recovery["active"])
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertTrue(self.guard.diagnostics["shutdown_fault"])
+        self.assertTrue(self.guard.blocked)
+        self.assertIsNone(self.guard._supervised_recovery_task)
+        self.assertEqual(self.calls, [])
+
+    async def test_wall_arm_accepts_unchanged_retained_uncertainty_without_clearing_it(self):
+        await self.prepare_isolated_wall_recovery()
+        snapshot = (True, 7, 3)
+        self.guard.wall_controller_snapshot = Mock(return_value=snapshot)
+        self.guard.wall_reconcile_uncertainty = AsyncMock()
+        self.guard.recovery_controller_off.return_value = False
+
+        self.assertTrue(await self.guard.async_supervised_recovery(
+            confirm=True, operator_present=True, local_cutoff_available=True))
+        recovery = self.guard.diagnostics["supervised_recovery"]
+        self.assertEqual(recovery["status"], "armed")
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertTrue(self.guard.blocked)
+        self.guard.wall_reconcile_uncertainty.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+
+    async def test_wall_arm_names_snapshot_change_with_retained_uncertainty(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard.wall_controller_snapshot = Mock(return_value=(True, 7, 3))
+        self.guard.wall_reconcile_uncertainty = AsyncMock()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.guard.wall_controller_snapshot.return_value = (True, 8, 3)
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("controller_not_stopped")
+        self.guard.wall_reconcile_uncertainty.assert_not_awaited()
+
+    async def test_wall_arm_rejects_cached_off_if_native_feedback_is_lost_on_save(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard.wall_controller_snapshot = Mock(return_value=(True, 7, 3))
+        self.guard.wall_reconcile_uncertainty = AsyncMock()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.hass.states.async_set(B.heater_switch, "off", {}, force_update=True, timestamp=self.wall[0] + .01)
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("relay_feedback_unconfirmed")
+        self.guard.wall_reconcile_uncertainty.assert_not_awaited()
+
+    async def test_wall_lockout_suppresses_retries_only_during_verified_isolation(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard._blocked = True
+        self.assertTrue(self.guard.wall_recovery_handles_off)
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        watts = self.guard.bindings.heater_power
+        await self.report(2, {watts: ("150", {"unit_of_measurement": "W"})}, only=(watts,))
+        self.assertFalse(self.guard.wall_recovery_handles_off)
+        await self.report(3, {watts: ("unavailable", {})}, only=(watts,))
+        self.hass.states.async_set(B.heater_switch, "off", {}, force_update=True, timestamp=self.wall[0] + .01)
+        self.assertFalse(self.guard.wall_recovery_handles_off)
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+
+    async def test_wall_arm_names_failed_persistent_lockout_after_verified_off(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard._store.async_save.side_effect = OSError("synthetic failure")
+        await self.assert_unarmed_wall_recovery("lockout_persistence_failed")
+        self.guard.async_read_recovery_feedback.assert_awaited_once_with(B.heater_switch)
+        self.guard.recovery_controller_off.assert_called_once()
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+
+    async def test_wall_arm_names_controller_change_during_lockout_save(self):
+        await self.prepare_isolated_wall_recovery()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.guard.recovery_controller_off.return_value = False
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("controller_not_stopped")
+        self.assertEqual(self.guard.recovery_controller_off.call_count, 2)
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+
+    async def test_wall_arm_action_preserves_error_and_exposes_late_controller_blocker(self):
+        await self.prepare_isolated_wall_recovery()
+        config = house_configuration(bindings=example_bindings())
+        runtime = ControllerRuntime(self.hass, config, True)
+        runtime.power_guard = self.guard
+        runtime.controls = SimpleNamespace(active=True, _closing=False, _claiming=False,
+                                           auxiliary_inflight=0, stop_jobs=lambda _: (),
+                                           _auxiliary_uncertainty_revision=0,
+                                           command_generation=lambda _: 0)
+        runtime.async_setup_controls = AsyncMock()
+        runtime.async_stop = AsyncMock()
+        runtime.async_start = AsyncMock()
+        self.guard.recovery_controller_off = runtime._recovery_controller_off
+        entry = SimpleNamespace(entry_id="wall-arm-fixture", data={"live": True}, options={},
+                                title="Home Climate", async_on_unload=Mock(), add_update_listener=Mock())
+        with (patch.object(integration, "entry_configuration", return_value=config),
+              patch.object(integration, "validate_actuators"),
+              patch.object(integration, "ControllerRuntime", return_value=runtime),
+              patch.object(integration, "async_at_started", return_value=lambda: None),
+              patch.object(self.hass, "config_entries",
+                           SimpleNamespace(async_forward_entry_setups=AsyncMock()))):
+            self.assertTrue(await integration.async_setup_entry(self.hass, entry))
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            runtime._configuration_reload_pending = True
+
+        self.guard._store.async_save.side_effect = save
+        with self.assertLogs(power.__name__, level="WARNING"):
+            with self.assertRaisesRegex(HomeAssistantError,
+                                        "Could not establish wall relay recovery while verified Off"):
+                await self.hass.services.async_call(DOMAIN, "supervised_heater_restore", {
+                    "confirm": True, "operator_present": True, "local_cutoff_available": True},
+                    blocking=True)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["failure_code"],
+                         "controller_not_stopped")
+        self.assertFalse(self.guard.diagnostics["supervised_recovery"]["active"])
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertEqual(self.calls, [])
+
+    async def test_wall_arm_names_deadline_expiry_during_lockout_save(self):
+        await self.prepare_isolated_wall_recovery()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.wall[0] += power.WALL_RECOVERY_WINDOW_SECONDS + 1
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("arming_deadline_expired")
+        self.guard.recovery_controller_off.assert_called_once()
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+
+    async def test_wall_arm_names_relay_feedback_loss_and_preserves_cutoff(self):
+        await self.prepare_isolated_wall_recovery()
+        schedule_cut = Mock()
+        self.guard._schedule_compensating_cut = schedule_cut
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.hass.states.async_set(B.heater_switch, "unavailable")
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("relay_not_observed_off")
+        schedule_cut.assert_called_once()
+
+    async def test_wall_arm_names_window_interrupted_during_lockout_save(self):
+        await self.prepare_isolated_wall_recovery()
+
+        async def save(data):
+            self.assertTrue(data["manual_recovery_required"])
+            self.guard._fail_wall_recovery("Synthetic observed interruption")
+
+        self.guard._store.async_save.side_effect = save
+        await self.assert_unarmed_wall_recovery("window_interrupted")
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["reason"],
+                         "Synthetic observed interruption")
+
+    async def test_wall_arm_names_direct_feedback_contradiction(self):
+        await self.prepare_isolated_wall_recovery()
+        self.guard.async_read_recovery_feedback.return_value = "on"
+        self.guard.async_read_recovery_feedback.side_effect = None
+        await self.assert_unarmed_wall_recovery("relay_feedback_on", "fresh dedicated relay Off")
 
     async def arm_live_wall_recovery(self, *, direct_read=True):
         await self.use_wall_guard()

@@ -427,6 +427,8 @@ class HeaterPowerGuard:
         # work during recovery. A standalone guard fails closed.
         self.commissioning_controller_off = lambda: False
         self.recovery_controller_off = lambda: False
+        self.wall_controller_snapshot = None
+        self.wall_reconcile_uncertainty = None
         self._commissioning_task = None
         self._commissioning_preparing = False
         self._commissioning_started_clock = None
@@ -1202,7 +1204,8 @@ class HeaterPowerGuard:
                 "persistence_error": self._persistence_error,
                 "commissioning": dict(self._commissioning),
                 "supervised_recovery": (dict(self._supervised_recovery) if self._wall_recovery is None else
-                    {key: self._wall_recovery[key] for key in ("active", "status", "reason")}),
+                    {key: self._wall_recovery[key] for key in ("active", "status", "reason", "failure_code")
+                     if key in self._wall_recovery}),
                 "circuit_power_w": r.circuit_w, "elite_input_w": r.input_w,
                 "elite_output_w": r.output_w, "battery_percent": r.battery_percent,
                 "battery_telemetry_fault": self._battery_telemetry_fault(),
@@ -1445,11 +1448,14 @@ class HeaterPowerGuard:
                 old_value, old_attrs, _ = _state_parts(_event.data.get("old_state"))
                 recovery_edge = None
                 if self.bindings.wall_relay:
+                    wall = self._wall_recovery
+                    controller_idle = (self._wall_controller_idle(wall) if wall and wall["active"]
+                                       else self._recovery_controller_stopped())
                     if (old_value == "off" and value == "on"
                             and not (old_attrs.get("assumed_state") or old_attrs.get("restored")
                                      or attrs.get("assumed_state") or attrs.get("restored"))
                             and (self._manual_recovery_required or self._emergency_ac_latched)
-                            and self._recovery_controller_stopped()
+                            and controller_idle
                             and not (self._cutting or self._restoring or self._service_tasks
                                      or self._positive_tasks or self._compensation_pending)):
                         edge = self._switch_changed(state)
@@ -2113,20 +2119,66 @@ class HeaterPowerGuard:
                 or not self._commissioning_external_trusted()):
             raise RuntimeError("Supervised recovery requires matching exhausted guard-owned isolation, healthy supply, a dedicated watt meter and Controller Off without jobs")
 
+    def _wall_lockout_relay_verified_off(self):
+        """Skip redundant Off retries, without clearing or acknowledging the lockout."""
+        if not self.bindings.wall_relay or not self._heater_meter_configured:
+            return False
+        now = self._wall_clock()
+        relay, stamp = _device_feedback(self._state(self.bindings.heater_switch), now,
+                                       after=self._cut_request_wall)
+        if relay != "off" or stamp is None:
+            return False
+        mode, attrs, _ = _state_parts(self._state(self.bindings.heater))
+        return (mode not in ("heat", "cool", "heat_cool", "auto")
+                and attrs.get("hvac_action") not in ("heating", "cooling")
+                and self._heater_meter_stopped(after=now - TELEMETRY_MAX_AGE_SECONDS) is not False)
+
+    @property
+    def wall_recovery_handles_off(self):
+        """Defer routine watchdog retries without conceding shutdown proof."""
+        return bool(self.bindings.wall_relay and self.live and not self._closing
+                    and not self._closed and not self.manual_control
+                    and self._manual_recovery_required and self._blocked
+                    and ((self._wall_recovery and self._wall_recovery["active"])
+                         or self._wall_lockout_relay_verified_off()))
+
+    def _wall_controller_idle(self, window=None):
+        if self.wall_controller_snapshot is None:
+            return not self.pending_external_jobs() and self._recovery_controller_stopped()
+        current = self.wall_controller_snapshot()
+        return current is not None and (window is None or current == window["controller"])
+
+    def _wall_recovery_blockers(self):
+        """Report the refusing checks without changing the recovery conditions."""
+        active = []
+        if not self.live or self._closed or self._closing or self.manual_control:
+            active.append("guard not available for live recovery")
+        if not self._manual_recovery_required or not self._latched or not self._shutdown_fault:
+            active.append("no matching shutdown lockout")
+        if self._emergency_ac_latched or self._emergency_enabled:
+            active.append("shared AC fallback is active")
+        if self._store is None or self._persistence_error:
+            active.append("lockout storage unavailable")
+        if self._restoring or self._cutting or self._restore_intent:
+            active.append("relay operation in progress")
+        if self.commissioning_busy or (self._wall_recovery and self._wall_recovery["active"]):
+            active.append("another recovery or commissioning operation in progress")
+        if self._positive_tasks or self._service_tasks or self._compensation_pending:
+            active.append("guard service or compensation pending")
+        if not self._wall_controller_idle():
+            active.append("controller auxiliary work not stopped")
+        for task, label in ((self._action_task, "guard shutdown task in progress"),
+                            (self._recovery_task, "guard recovery task in progress"),
+                            (self._save_task, "lockout persistence in progress")):
+            if task is not None and not task.done():
+                active.append(label)
+        return active
+
     async def _arm_wall_recovery(self):
         """Authorize one bounded, locally operated restore; never commands On."""
-        if (not self.live or self._closed or self._closing or self.manual_control
-                or not self._manual_recovery_required or not self._latched or not self._shutdown_fault
-                or self._emergency_ac_latched or self._emergency_enabled
-                or self._store is None or self._persistence_error
-                or self._restoring or self._cutting or self._restore_intent
-                or self.commissioning_busy or (self._wall_recovery and self._wall_recovery["active"])
-                or self._positive_tasks or self._service_tasks
-                or self._compensation_pending or self.pending_external_jobs()
-                or not self._recovery_controller_stopped()
-                or any(task is not None and not task.done() for task in (
-                    self._action_task, self._recovery_task, self._save_task))):
-            raise RuntimeError("Wall recovery requires a live guard, stopped auxiliary work and a persisted lockout")
+        if blockers := self._wall_recovery_blockers():
+            raise RuntimeError("Wall recovery requires a live guard, stopped auxiliary work and a persisted lockout: "
+                               + "; ".join(blockers))
         relay, attrs, reported = _state_parts(self._state(self.bindings.heater_switch))
         try:
             fresh_off = (relay == "off" and not (attrs.get("assumed_state") or attrs.get("restored"))
@@ -2139,23 +2191,43 @@ class HeaterPowerGuard:
             raise RuntimeError("Verify the dedicated relay is Off and has a fresh report before arming")
         if self._heater_meter_stopped(after=self._wall_clock() - TELEMETRY_MAX_AGE_SECONDS) is False:
             raise RuntimeError("Dedicated watts contradict the isolated relay")
+        controller = self.wall_controller_snapshot() if self.wall_controller_snapshot is not None else None
+        uncertain = bool(controller and controller[0])
+        if uncertain and self.wall_reconcile_uncertainty is None:
+            raise RuntimeError("No verified auxiliary uncertainty reconciliation is available")
         started = self._clock()
         window = self._wall_recovery = {
+            "controller": controller,
             "active": True, "status": "preparing", "reason": "Saving the existing lockout",
             "deadline": started + WALL_RECOVERY_WINDOW_SECONDS, "earliest": self._wall_clock(), "edge": None,
         }
         # Persist the unchanged quarantine; the observation window is never restored at boot.
+        failure_code = "relay_feedback_unconfirmed"
         try:
             physical = await self._refresh_recovery_feedback()
-            if physical == "on" or (not fresh_off and physical != "off"):
+            if physical == "on":
+                failure_code = "relay_feedback_on"
+            if (physical == "on" or (not fresh_off and physical != "off") or
+                    (uncertain and not self._wall_fresh_relay_off())):
                 raise RuntimeError("A fresh dedicated relay Off report is required before arming")
-            if (not await self._persist_commissioning() or not window["active"]
-                    or self._closing or not self.live or self.auxiliary_disabled
-                    or self._clock() >= window["deadline"]
-                    or not self._recovery_controller_stopped() or not self._switch_observed("off")):
+            failure_code = "lockout_persistence_failed"
+            if await self._persist_commissioning():
+                failure_code = self._wall_recovery_final_blocker(window)
+            if failure_code is not None:
                 raise RuntimeError("Could not establish wall relay recovery while verified Off")
-        except BaseException:
-            self._fail_wall_recovery("Wall recovery could not be armed")
+        except BaseException as exc:
+            # These are diagnostics on a failed attempt, not new recovery gates.
+            # Keep the first failed predicate and never echo device or store data.
+            code = ("arming_cancelled" if isinstance(exc, asyncio.CancelledError)
+                    else failure_code or "arming_interrupted")
+            window["failure_code"] = code
+            _LOGGER.warning("Wall relay recovery did not arm: %s", code)
+            if window is self._wall_recovery and not window["active"]:
+                # An event may already have failed and published this attempt
+                # while the lockout save was pending.
+                self._publish()
+            else:
+                self._fail_wall_recovery("Wall recovery could not be armed")
             raise
         window.update(status="armed", reason="Waiting for the operator to restore the relay",
                       earliest=self._wall_clock())
@@ -2165,6 +2237,31 @@ class HeaterPowerGuard:
         self._supervised_recovery_task.add_done_callback(
             lambda task: None if task.cancelled() else task.exception())
         return True
+
+    def _wall_fresh_relay_off(self):
+        relay, stamp = _device_feedback(self._state(self.bindings.heater_switch), self._wall_clock())
+        return relay == "off" and stamp is not None
+
+    def _wall_recovery_final_blocker(self, window):
+        # Preserve the original short-circuit order: no extra device reads or
+        # controller checks after an earlier prerequisite has failed.
+        if not window["active"]:
+            return "window_interrupted"
+        if self._closing:
+            return "guard_closing"
+        if not self.live:
+            return "guard_not_live"
+        if self.auxiliary_disabled:
+            return "auxiliary_disabled"
+        if self._clock() >= window["deadline"]:
+            return "arming_deadline_expired"
+        if not self._wall_controller_idle(window):
+            return "controller_not_stopped"
+        if not self._switch_observed("off"):
+            return "relay_not_observed_off"
+        if window["controller"] and window["controller"][0] and not self._wall_fresh_relay_off():
+            return "relay_feedback_unconfirmed"
+        return None
 
     def _fail_wall_recovery(self, reason):
         window = self._wall_recovery
@@ -2220,9 +2317,9 @@ class HeaterPowerGuard:
                     self._publish()
                     return
                 if (self._clock() >= window["deadline"] or self._closing or not self.live
-                        or not self._recovery_controller_stopped() or self.manual_control
+                        or not self._wall_controller_idle(window) or self.manual_control
                         or self._persistence_error or self._positive_tasks or self._service_tasks
-                        or self.pending_external_jobs() or self._compensation_pending
+                        or self._compensation_pending
                         or (self._action_task is not None and not self._action_task.done())):
                     self._fail_wall_recovery("Recovery timed out or auxiliary safety conditions changed")
                     return
@@ -2527,11 +2624,13 @@ class HeaterPowerGuard:
     def _manual_recovery_evidence(self):
         """Validate current recovery inputs, including after a storage await."""
         retained = self._retained_cut_recovery_pending
+        wall = self._wall_recovery if self.bindings.wall_relay else None
+        window = wall if wall and wall["active"] else None
         if not (self._emergency_ac_latched or self._manual_recovery_required or retained):
             raise RuntimeError("No emergency, wiring or retained cutoff recovery is pending")
         if ((not self.live and not retained) or self._closed or self._positive_tasks
                 or self._service_tasks or self._compensation_pending
-                or self.pending_external_jobs()
+                or (not self._wall_controller_idle(window) if window else self.pending_external_jobs())
                 or (self._save_task is not None and not self._save_task.done())
                 or (self._action_task is not None and not self._action_task.done())
                 or (self._commissioning_task is not None and not self._commissioning_task.done())):
@@ -2541,12 +2640,13 @@ class HeaterPowerGuard:
         state, attrs, reported = _state_parts(self._state(self.bindings.heater))
         barrier = self._manual_recovery_wall or self._emergency_ac_request_wall or 0
         if self.bindings.wall_relay:
-            window = self._wall_recovery
             if (window and window["active"]
                     and (self._clock() >= window["deadline"] or window["status"] != "ready"
                          or self.manual_control or self.auxiliary_disabled or self._closing)):
                 raise RuntimeError("Wait for verified feedback within the supervised recovery window")
-            if not self._recovery_controller_stopped() or self._store is None:
+            controller_idle = (self._wall_controller_idle(window) if window
+                               else self._recovery_controller_stopped())
+            if not controller_idle or self._store is None:
                 raise RuntimeError("Wait for auxiliary work to stop and for durable heater recovery storage")
             barrier = self._wall_recovery_relay_boundary(barrier)
         elif retained or (self._shutdown_fault and self._cut_owned):
@@ -2700,6 +2800,19 @@ class HeaterPowerGuard:
         if self.bindings.wall_relay and observed == "off":
             raise RuntimeError("Dedicated relay feedback contradicts requested restoration")
         barrier, reading = self._manual_recovery_evidence()
+        window = self._wall_recovery if self.bindings.wall_relay else None
+        if window and window["active"] and window["controller"] and window["controller"][0]:
+            # Retire old uncertainty only after real post-restore Off and watts,
+            # while the guard still owns the lockout. Recheck through storage awaits.
+            def verify():
+                if self._manual_recovery_evidence()[0] != barrier:
+                    raise RuntimeError("Heater recovery evidence changed during reconciliation")
+            try:
+                window["controller"] = await self.wall_reconcile_uncertainty(window["controller"], verify)
+                barrier, reading = self._manual_recovery_evidence()
+            except BaseException:
+                self._fail_wall_recovery("Could not reconcile the previous heater command")
+                raise
         generation = self._manual_recovery_generation()
         # Publish/retain inhibition until the prospective cleared state is
         # durable. A cancelled button caller cannot cancel this actual save.
@@ -2915,6 +3028,7 @@ class HeaterPowerGuard:
             self._blocked = True
             if (self._shutdown_fault and self.live and not self.shutdown_confirmed
                     and not (self._wall_recovery and self._wall_recovery["active"])
+                    and not self._wall_lockout_relay_verified_off()
                     and not self._restoring and not self._cutting):
                 self._start_action(self._shed())
             self._reason = ("Heater wiring/ownership changed; explicit manual recovery acknowledgement required"
