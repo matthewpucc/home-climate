@@ -89,7 +89,7 @@ class LifecyclePolicyTests(unittest.IsolatedAsyncioTestCase):
         controls = runtime.controls
         guard = SimpleNamespace(_schedule_check=Mock(), manual_return_issue=None, power_cut_confirmed=False, blocked=False)
         controls.power_guard = guard
-        for name, value in (("_restoring", True), ("_restore_intent", True),
+        for name, value in (("wall_recovery_active", True), ("_restoring", True), ("_restore_intent", True),
                             ("_positive_tasks", {object()}), ("_compensation_pending", True),
                             ("_save_task", asyncio.get_running_loop().create_future())):
             with self.subTest(name=name):

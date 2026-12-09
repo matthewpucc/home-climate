@@ -398,8 +398,10 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.guard.async_read_recovery_feedback.side_effect = None
         await self.assert_unarmed_wall_recovery("relay_feedback_on", "fresh dedicated relay Off")
 
-    async def arm_live_wall_recovery(self, *, direct_read=True):
+    async def arm_live_wall_recovery(self, *, direct_read=True, manual=False):
         await self.use_wall_guard()
+        if manual:
+            self.guard.manual_override = lambda: True
         if not direct_read:
             self.guard.async_read_recovery_feedback = None
         self.use_source_clock()
@@ -441,6 +443,31 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "passed")
         self.assertEqual(self.calls, [])
 
+    async def test_wall_window_recovers_without_releasing_manual_ownership(self):
+        meter = await self.arm_live_wall_recovery(manual=True)
+        self.assertTrue(self.guard.manual_control)
+        with self.assertRaises(HAActivationDeferred):
+            self.guard.check_activation(B.heater, {"hvac_mode": "heat"})
+        with self.assertRaisesRegex(RuntimeError, "verified feedback"):
+            await self.guard.async_acknowledge_emergency()
+        await self.report(3, {B.heater: ("off", {"hvac_action": "off"}),
+                              meter: ("1", {"unit_of_measurement": "W"})}, only=(B.heater, meter))
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "ready")
+        self.assertTrue(await self.guard.async_acknowledge_emergency())
+        self.assertFalse(self.guard.diagnostics["manual_recovery_required"])
+        self.assertTrue(self.guard.manual_control)
+        self.assertEqual(self.calls, [])
+
+    async def test_wall_window_manual_ownership_change_recuts_relay(self):
+        await self.arm_live_wall_recovery(manual=True)
+        self.guard.manual_override = lambda: False
+        await asyncio.sleep(.2)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")
+        self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
+        self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
+        self.assertFalse(any(s == "turn_on" for _, s, _ in self.calls))
+
     async def test_wall_window_timeout_with_missing_meter_recuts_and_retains_lockout(self):
         await self.arm_live_wall_recovery()
         await self.report(91, {B.heater: ("off", {"hvac_action": "off"})}, only=(B.heater,))
@@ -451,7 +478,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(s == "turn_on" for _, s, _ in self.calls))
 
     async def test_wall_window_high_load_recuts_even_before_native_report(self):
-        meter = await self.arm_live_wall_recovery()
+        meter = await self.arm_live_wall_recovery(manual=True)
         await self.report(3, {meter: ("300", {"unit_of_measurement": "W"})}, only=(meter,))
         await asyncio.sleep(.15)
         self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")

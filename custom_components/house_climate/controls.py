@@ -722,6 +722,7 @@ class NativeControls:
                     guard = self.power_guard
                     guard_busy = bool(guard is not None and (
                         getattr(guard, "supervised_recovery_active", False) is True
+                        or getattr(guard, "wall_recovery_active", False) is True
                         or getattr(guard, "_restoring", False) or getattr(guard, "_cutting", False)
                         or getattr(guard, "_restore_intent", False) or getattr(guard, "_positive_tasks", ())
                         or getattr(guard, "_compensation_pending", False) or getattr(guard, "_service_tasks", ())

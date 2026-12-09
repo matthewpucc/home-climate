@@ -527,6 +527,11 @@ Off-to-On transition. Only after it shows `ready` may the operator press
 **Acknowledge heater power recovery**. Fresh native mode Off and low dedicated
 watts after that transition are still required. Normal cooldown applies.
 
+If **Auxiliary manual control** is already on, leave it on during supervised
+recovery. The window does not transfer ownership or let Home Climate start
+heat. After verified recovery is acknowledged, return control separately if
+desired, while the heater still reports fresh Off.
+
 High draw, active heating, contradictory relay feedback, loss of verified
 evidence, or timeout keeps the latch and requests dedicated relay Off where
 needed. Restart never restores the window. Software cannot guarantee the relay
