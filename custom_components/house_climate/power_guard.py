@@ -2134,13 +2134,16 @@ class HeaterPowerGuard:
                 and self._heater_meter_stopped(after=now - TELEMETRY_MAX_AGE_SECONDS) is not False)
 
     @property
+    def wall_recovery_active(self):
+        return bool(self._wall_recovery and self._wall_recovery["active"])
+
+    @property
     def wall_recovery_handles_off(self):
         """Defer routine watchdog retries without conceding shutdown proof."""
         return bool(self.bindings.wall_relay and self.live and not self._closing
-                    and not self._closed and not self.manual_control
-                    and self._manual_recovery_required and self._blocked
-                    and ((self._wall_recovery and self._wall_recovery["active"])
-                         or self._wall_lockout_relay_verified_off()))
+                    and not self._closed and self._manual_recovery_required and self._blocked
+                    and (self.wall_recovery_active
+                         or (not self.manual_control and self._wall_lockout_relay_verified_off())))
 
     def _wall_controller_idle(self, window=None):
         if self.wall_controller_snapshot is None:
@@ -2151,7 +2154,9 @@ class HeaterPowerGuard:
     def _wall_recovery_blockers(self):
         """Report the refusing checks without changing the recovery conditions."""
         active = []
-        if not self.live or self._closed or self._closing or self.manual_control:
+        # Manual ownership blocks policy commands, not a supervised electrical
+        # recovery. Returning ownership separately requires verified recovery.
+        if not self.live or self._closed or self._closing:
             active.append("guard not available for live recovery")
         if not self._manual_recovery_required or not self._latched or not self._shutdown_fault:
             active.append("no matching shutdown lockout")
@@ -2197,7 +2202,7 @@ class HeaterPowerGuard:
             raise RuntimeError("No verified auxiliary uncertainty reconciliation is available")
         started = self._clock()
         window = self._wall_recovery = {
-            "controller": controller,
+            "controller": controller, "manual_control": self.manual_control,
             "active": True, "status": "preparing", "reason": "Saving the existing lockout",
             "deadline": started + WALL_RECOVERY_WINDOW_SECONDS, "earliest": self._wall_clock(), "edge": None,
         }
@@ -2253,6 +2258,8 @@ class HeaterPowerGuard:
             return "guard_not_live"
         if self.auxiliary_disabled:
             return "auxiliary_disabled"
+        if self.manual_control != window["manual_control"]:
+            return "auxiliary_ownership_changed"
         if self._clock() >= window["deadline"]:
             return "arming_deadline_expired"
         if not self._wall_controller_idle(window):
@@ -2317,7 +2324,8 @@ class HeaterPowerGuard:
                     self._publish()
                     return
                 if (self._clock() >= window["deadline"] or self._closing or not self.live
-                        or not self._wall_controller_idle(window) or self.manual_control
+                        or not self._wall_controller_idle(window)
+                        or self.manual_control != window["manual_control"] or self.auxiliary_disabled
                         or self._persistence_error or self._positive_tasks or self._service_tasks
                         or self._compensation_pending
                         or (self._action_task is not None and not self._action_task.done())):
@@ -2642,7 +2650,8 @@ class HeaterPowerGuard:
         if self.bindings.wall_relay:
             if (window and window["active"]
                     and (self._clock() >= window["deadline"] or window["status"] != "ready"
-                         or self.manual_control or self.auxiliary_disabled or self._closing)):
+                         or self.manual_control != window["manual_control"]
+                         or self.auxiliary_disabled or self._closing)):
                 raise RuntimeError("Wait for verified feedback within the supervised recovery window")
             controller_idle = (self._wall_controller_idle(window) if window
                                else self._recovery_controller_stopped())
