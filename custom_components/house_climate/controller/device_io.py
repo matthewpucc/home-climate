@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum, auto
 from math import isfinite
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
+from uuid import uuid4
+
+if TYPE_CHECKING:
+    from .action_journal import ActionJournal
 
 T = TypeVar("T")
 
@@ -52,6 +56,7 @@ class Result(Generic[T]):
     issues: tuple[Issue, ...] = ()
     observation: Observation[T] | None = None
     attempts: int = 0
+    action_id: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -142,7 +147,8 @@ class OffDevice(ReadableDevice[str]):
         self._retry_interval = retry_interval
         self._command_lock = asyncio.Lock()
 
-    async def request_off(self, *, timeout: float, max_attempts: int = 1) -> Result[str]:
+    async def request_off(self, *, timeout: float, max_attempts: int = 1,
+                          journal: ActionJournal | None = None) -> Result[str]:
         """Retry only idempotent Off, and only after independent proof it is still on.
 
         Cancellation by the caller propagates. It must never be interpreted as proof
@@ -159,9 +165,22 @@ class OffDevice(ReadableDevice[str]):
         dispatching = False
         issues: dict[Issue, None] = {}
         latest = None
+        action_id = uuid4().hex if journal is not None else None
+        attempt_issues: dict[Issue, None] = {}
+        attempt_feedback = None
+        pending = False
+
+        def finish(outcome, *additional):
+            nonlocal pending
+            if pending and journal is not None:
+                pending = False
+                attempt_issues.update(dict.fromkeys(additional))
+                journal.response(action_id, attempts, self._now(), outcome, attempt_issues, attempt_feedback)
 
         def result(outcome, *additional):
-            return Result(outcome, tuple(dict.fromkeys((*issues, *additional))), latest, attempts)
+            finish(outcome, *additional)
+            return Result(outcome, tuple(dict.fromkeys((*issues, *additional))), latest, attempts,
+                          action_id if attempts else None)
 
         try:
             async with asyncio.timeout_at(deadline):
@@ -169,6 +188,11 @@ class OffDevice(ReadableDevice[str]):
                     while loop.time() < deadline:
                         boundary = self._now()
                         attempts += 1
+                        if journal is not None:
+                            attempt_issues.clear()
+                            attempt_feedback = None
+                            journal.action(action_id, attempts, boundary, type(self).__name__)
+                            pending = True
                         previous_maybe_sent, maybe_sent = maybe_sent, True
                         try:
                             dispatching = True
@@ -186,6 +210,8 @@ class OffDevice(ReadableDevice[str]):
                                 outcome, issue = Outcome.NOT_SENT, Issue.SERVICE_UNAVAILABLE
                             else:
                                 outcome, issue = Outcome.REJECTED, Issue.COMMAND_REJECTED
+                            # This attempt can be rejected while an earlier one is unresolved.
+                            finish(outcome, issue)
                             return result(Outcome.SENT_UNCONFIRMED if maybe_sent else outcome, issue)
                         if submission is not Submission.ACCEPTED:
                             return result(Outcome.SENT_UNCONFIRMED, Issue.TRANSPORT_UNCERTAIN)
@@ -194,15 +220,23 @@ class OffDevice(ReadableDevice[str]):
                                                           after=boundary, device_only=True)
                             latest = evidence.observation
                             issues.update(dict.fromkeys(evidence.issues))
+                            if pending:
+                                attempt_feedback = latest
+                                attempt_issues.update(dict.fromkeys(evidence.issues))
                             if evidence.ok:
                                 if latest is not None and latest.value == "off":
                                     return result(Outcome.CONFIRMED)
                                 issues[Issue.STATE_MISMATCH] = None
+                                attempt_issues[Issue.STATE_MISMATCH] = None
                                 if attempts < max_attempts:
+                                    finish(Outcome.SENT_UNCONFIRMED)
                                     # Avoid immediate redispatch on a still-changing device.
                                     await asyncio.sleep(self._retry_interval)
                                     break
                             await asyncio.sleep(self._retry_interval)
+        except asyncio.CancelledError:
+            finish(Outcome.SENT_UNCONFIRMED, Issue.TRANSPORT_UNCERTAIN)
+            raise
         except TimeoutError:
             pass
         if dispatching:

@@ -51,27 +51,31 @@ def cutoff_switch(hass, entity_id, *, max_age, verified_reader=None, retry_inter
     )
 
 
+def power_observation(state):
+    """Convert a single HA meter state without changing its provenance."""
+    if state is None or state.state in ("unavailable", "unknown"):
+        return None
+    reported = getattr(state, "last_reported", None)
+    changed = getattr(state, "last_changed", None)
+    # Preserve the invalid reading as an invalid observation for the base
+    # to classify. Don't synthesize a report timestamp or convert unknown units.
+    value = float("nan")
+    scale = {"W": 1, "kW": 1000}.get(state.attributes.get("unit_of_measurement"))
+    if scale is not None:
+        try:
+            if type(state.state) in (int, float, str):
+                value = float(state.state) * scale
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return Observation(value, reported, Source.ENTITY_REPORT,
+                       changed if isinstance(changed, datetime) else None)
+
+
 def power_meter(hass, entity_id, *, max_age, now=utcnow):
     """Read a watt report with its original timestamp, not the lookup time."""
     _require_domain(entity_id, "sensor")
 
     async def read():
-        state = hass.states.get(entity_id)
-        if state is None or state.state in ("unavailable", "unknown"):
-            return None
-        reported = getattr(state, "last_reported", None)
-        changed = getattr(state, "last_changed", None)
-        # Preserve the invalid reading as an invalid observation for the base
-        # to classify. Don't synthesize a report timestamp or convert unknown units.
-        value = float("nan")
-        scale = {"W": 1, "kW": 1000}.get(state.attributes.get("unit_of_measurement"))
-        if scale is not None:
-            try:
-                if type(state.state) in (int, float, str):
-                    value = float(state.state) * scale
-            except (TypeError, ValueError, OverflowError):
-                pass
-        return Observation(value, reported, Source.ENTITY_REPORT,
-                           changed if isinstance(changed, datetime) else None)
+        return power_observation(hass.states.get(entity_id))
 
     return PowerMeter(read, max_age=max_age, now=now)
