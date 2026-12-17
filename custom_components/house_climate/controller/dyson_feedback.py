@@ -9,6 +9,18 @@ from datetime import datetime
 from .device_io import Observation, Source
 
 
+def heater_state(fan_power: str, heat_mode: str, heat_action: str) -> tuple[str, str] | None:
+    """Return the hass_dyson mode and action for an explicit, consistent triple."""
+    if fan_power == "OFF" and heat_mode == heat_action == "OFF":
+        return "off", "off"
+    if fan_power == "ON":
+        if heat_mode == heat_action == "OFF":
+            return "fan_only", "fan"
+        if heat_mode == "HEAT" and heat_action in ("HEAT", "OFF"):
+            return "heat", "heating" if heat_action == "HEAT" else "idle"
+    return None
+
+
 def decode_heater_report(
     payload: Mapping, *, topic: str, bound_status_topic: str,
     received_at: datetime, retained: bool, duplicate: bool,
@@ -26,18 +38,9 @@ def decode_heater_report(
     state = payload.get("product-state")
     if not isinstance(state, Mapping):
         return None
-    fan_power, heat_mode, heat_action = (state.get(key) for key in ("fpwr", "hmod", "hsta"))
-    if (fan_power not in ("ON", "OFF") or heat_mode not in ("HEAT", "OFF")
-            or heat_action not in ("HEAT", "OFF")):
+    decoded = heater_state(state.get("fpwr"), state.get("hmod"), state.get("hsta"))
+    if decoded is None:
         return None
-    if fan_power == "OFF":
-        if heat_mode != "OFF" or heat_action != "OFF":
-            return None
-        mode = "off"
-    elif heat_mode == "HEAT":
-        mode = "heat"  # Idle-but-enabled is not Off.
-    elif heat_action == "OFF":
-        mode = "cool"  # Fan-only operation still has power on.
-    else:
-        return None
+    # Preserve the original offline decoder's fan mode for existing callers.
+    mode = "cool" if decoded[0] == "fan_only" else decoded[0]
     return Observation(mode, received_at, Source.DEVICE)

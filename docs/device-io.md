@@ -37,12 +37,11 @@ the existing guard, lockout, relay ownership, or recovery conditions.
    `CURRENT-STATE` frame on the bound device topic, timestamped on receipt.
    It requires explicit all-Off fields for Off and treats heat-enabled idle as
    Heat. Unknown combinations remain unverified pending model-specific capture.
-2. **Read-only transport and shadow comparison.** Verify the installed
-   Dyson model and integration version and obtain a frame-bound hook in the
-   existing authenticated session, without adding another device connection.
-   Clear observations on disconnect, rebinding and reload. Compare native Off,
-   heat-enabled idle, fan-only, timeout, and reconnect against the HA entity
-   and dedicated watt meter. Log differences; no commands from the shadow path.
+2. **Read-only transport and shadow comparison.** The target 527K uses
+   `hass_dyson` 0.40.1. The [local observer](dyson-frame-shadow.md) separates
+   unverified callback events from qualified full reports. Its synthetic
+   comparisons cover mode, action, timing and independent watts. Attributable
+   device evidence and command correlation remain open.
 3. **Journal before control migration.** Persist one action row and one
    response row per attempt, correlated by action/attempt ID; append late
    confirmations. Audit I/O cannot delay emergency Off. Track an explicit
@@ -54,3 +53,35 @@ the existing guard, lockout, relay ownership, or recovery conditions.
    supervised pilot separately after these gates pass. Generalize the sensor
    adapters and migrate comfort policy later; the rules engine will not own
    electrical cutoffs or lockout recovery.
+
+## Offline Off journal
+
+Pass a single [ActionJournal](../custom_components/house_climate/controller/action_journal.py)
+to the prototype's async `request_off` calls. Create it before dispatch and call
+`await journal.aclose(timeout=2)` during teardown. No live runtime creates one.
+
+- A request that reaches an attempt returns an `action_id`. Its one-based
+  `attempt_id` identifies the retry within that action. Each attempt queues
+  an `off` row before entering transport and a separate `response` with its
+  own outcome and issue codes. The action row records intent. A crash can
+  leave it without a response. An expired lock waiter has no attempt.
+- If a retry is rejected after an uncertain attempt, its row records
+  `REJECTED`. The overall result remains `SENT_UNCONFIRMED`. Cancellation
+  propagates to the caller and leaves an in-flight attempt unconfirmed.
+- Only a caller with independent command correlation can submit a device Off
+  observation via `late_ack(action_id, attempt_id, proof)`. The writer checks
+  for the original attempt and a preceding unconfirmed response. It appends
+  a third row, preserving the timeout. No shadow event calls this method.
+- A dedicated thread owns SQLite. The default queue holds 256 records and the
+  database stops at 100,000 rows. No automatic deletion or rotation occurs.
+  `diagnostics` exposes a sticky gap flag and dropped counts by reason for the
+  writer's lifetime. Check those counters and the drain result before using the
+  history. A failed drain can leave writes pending. Queued records and gap
+  counters can be lost on process exit.
+- Rows store UTC timestamps, generated IDs, device class, outcome and issue
+  codes. Optional `debug=True` also saves the last validated mode or switch
+  value per attempt. Keep it off outside targeted tests.
+
+The [journal tests](../tests/test_action_journal.py) stall the writer, fill the
+queue, exhaust the row budget, fail database open, and replay a late reply after
+restart. A blocked journal never participates in the Off deadline.

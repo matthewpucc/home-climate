@@ -1,0 +1,125 @@
+--- a/custom_components/hass_dyson/device.py
++++ b/custom_components/hass_dyson/device.py
+@@ -38,4 +38,5 @@
+ import time
+ import uuid
++from collections import deque
+ from collections.abc import Callable
+ from datetime import datetime as dt
+@@ -205,3 +206,6 @@
+         self._connection_callback_lock = threading.RLock()
++        self._heater_frames: deque | None = None
++        self._heater_generation = 0
++        self._heater_client: mqtt.Client | None = None
+         self._reconnect_task: asyncio.Task | None = None
+         self._preferred_retry_task: asyncio.Task | None = None
+@@ -1332,4 +1336,6 @@
+     async def disconnect(self) -> None:
+         """Disconnect from the device."""
++        self._heater_client = None
++        self._heater_generation += 1
+         self._cancel_reconnect_task()
+         await self._stop_preferred_retry()
+@@ -1493,5 +1499,8 @@
+         if self._mqtt_client is not None and client is not self._mqtt_client:
+             return
++        self._heater_client = None
++        self._heater_generation += 1
+         if rc == mqtt.CONNACK_ACCEPTED:
++            self._heater_client = client
+             _LOGGER.info("MQTT connected to device %s", mask_serial(self.serial_number))
+             self._connected = True
+@@ -1567,4 +1576,6 @@
+         if self._mqtt_client is not None and client is not self._mqtt_client:
+             return
++        self._heater_client = None
++        self._heater_generation += 1
+         disconnect_flags = None
+         rc = disconnect_flags_or_rc
+@@ -1621,13 +1632,72 @@
+             self._schedule_reconnect_after_disconnect()
+
++    def open_heater_frames(self):
++        """Open one passive reader on the HA loop. A new binding retires the old one."""
++        frames: deque = deque(maxlen=1)
++        self._heater_frames = frames
++
++        def read():
++            # Never wait on MQTT processing or return a previous session's frame.
++            if not self._connection_callback_lock.acquire(blocking=False):
++                return None
++            try:
++                if self._heater_frames is not frames or not frames:
++                    return None
++                sample = frames[0]
++                generation, route = sample[:2]
++                if (self._connected and self._mqtt_client is not None
++                        and self._heater_client is self._mqtt_client
++                        and generation == self._heater_generation
++                        and self.connection_type == "local_only"
++                        and route == self._current_connection_type):
++                    return sample
++                return None
++            finally:
++                self._connection_callback_lock.release()
++
++        def close():
++            if self._heater_frames is frames:
++                self._heater_frames = None
++            frames.clear()
++
++        return read, close
++
++    def _capture_heater_frame(self, frames, generation, received, client, message, data):
++        """Project only a complete report. Never pass the client or payload to a listener."""
++        route = self._current_connection_type
++        if (client is None or client is not self._mqtt_client or not self._connected
++                or client is not self._heater_client or generation != self._heater_generation
++                or self.connection_type != "local_only"
++                or route != CONNECTION_STATUS_LOCAL or client.transport != "tcp"
++                or not self.mqtt_prefix or not self.serial_number
++                or message.topic != f"{self.mqtt_prefix}/{self.serial_number}/status/current"
++                or message.retain is not False or message.dup is not False
++                or data.get("msg") != "CURRENT-STATE"):
++            return
++        state = data.get("product-state")
++        if not isinstance(state, dict):
++            return
++        fields = state.get("fpwr"), state.get("hmod"), state.get("hsta")
++        if (fields[0] in ("ON", "OFF") and fields[1] in ("HEAT", "OFF")
++                and fields[2] in ("HEAT", "OFF")):
++            frames.append((generation, route, received, *fields))
++
+     def _on_message(
+         self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage
+     ) -> None:
+         """Handle MQTT message callback."""
++        # Capture before waiting on promotion or another client callback.
++        receipt = None
++        frames = self._heater_frames
++        if frames is not None:
++            try:
++                receipt = frames, self._heater_generation, dt_util.utcnow()
++            except Exception:
++                pass
+         with self._connection_callback_lock:
+-            self._handle_message(client, userdata, message)
++            self._handle_message(client, userdata, message, receipt)
+
+     def _handle_message(
+-        self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage
++        self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage, receipt=None
+     ) -> None:
+         """Process an MQTT message while holding the callback lock."""
+@@ -1650,5 +1720,11 @@
+             data = json.loads(payload)
+
++            if receipt is not None:
++                try:
++                    self._capture_heater_frame(*receipt, client, message, data)
++                except Exception:
++                    # No observer error or payload may escape into normal processing.
++                    pass
+             self._process_message_data(data, topic)
+
+         except Exception as err:
