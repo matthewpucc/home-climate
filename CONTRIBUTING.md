@@ -57,14 +57,13 @@ Release-publisher tests use Node.js 20+ and mocked GitHub APIs (`node --test tes
 
 `scripts/package_hacs.py` creates a manual integration ZIP and a public-repository candidate from an explicit file allowlist. The candidate has generic examples, tests, and its own CI. It contains no Git history. Review it before publication; producing the artifact does not publish it.
 
-The Bluetooth regression tests install optional imports using the installed HA
-manifests' pinned requirements. They exercise the real remote scanner with
-synthetic packets and no Bluetooth hardware. The focused feature suite also
-runs on HA 2026.11.1:
+The full Home Assistant suite includes Bluetooth freshness and room purifier
+control tests. The Bluetooth tests use dependencies pinned by HA's manifests
+and exercise the real remote scanner with synthetic packets and no Bluetooth
+hardware. After setting up the native test environment above, you can run
+just these two modules locally.
 
 ```sh
-python -m pip install 'homeassistant==2026.11.1'
-python tests_homeassistant/install_bluetooth_requirements.py
 python -m unittest tests_homeassistant.test_bluetooth_freshness tests_homeassistant.test_purifier_controls -v
 ```
 
