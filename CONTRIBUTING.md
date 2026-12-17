@@ -32,7 +32,7 @@ home-climate --config config.example.toml demo
 Native integration (Python 3.14):
 
 ```sh
-python -m pip install -e '.[test]' 'homeassistant==2026.11.1' 'prometheus-client==0.21.0'
+python -m pip install -e '.[test]' -r requirements/homeassistant/requirements.txt 'prometheus-client==0.21.0'
 python tests_homeassistant/install_bluetooth_requirements.py
 python tests_homeassistant/install_homekit_requirements.py
 python -m unittest discover -s tests_homeassistant -v
@@ -67,8 +67,35 @@ just these two modules locally.
 python -m unittest tests_homeassistant.test_bluetooth_freshness tests_homeassistant.test_purifier_controls -v
 ```
 
-The full native suite and distribution validation run on HA 2026.11.1. Registry
-fixtures initialize config entries before loading the entity/device registries,
-matching the native startup dependency. Keep these CI pins current with stable
-HA releases and rerun the full suite when updating them; a focused feature test
-is not a substitute for current-release validation.
+Registry fixtures initialize config entries before loading the entity and device
+registries to match Home Assistant startup.
+
+## Home Assistant Core updates
+
+The native suite, archive validation and isolated Dyson tests share
+[one Core pin](requirements/homeassistant/requirements.txt). Run
+`bash scripts/check_homeassistant.sh` in a fresh Python 3.14 environment with
+Node.js 20+ to reproduce the native and distribution checks.
+
+[Home Assistant Core updates](.github/workflows/home-assistant.yml) checks the
+latest stable GitHub release daily at 09:37 UTC. To retry, select that workflow
+under Actions and choose **Run workflow** on the default branch. Existing
+proposals, including closed ones, suppress repeats for that version.
+
+For a newer release, a read-only job checks the exact PyPI wheel, runs the
+same native and distribution checks, then tests the reviewed Dyson provider
+with stock and patched callbacks. Failures leave the current pin in place.
+Check the failed step in Actions for details.
+
+After success, a separate job checks that the release and default branch are
+still current. It opens a PR with the pin and a [release record](docs/home-assistant-releases/),
+requests the repository owner's review and assigns the PR to them. Each record
+links the official release notes, highlights up to six changes relevant to
+Home Climate where available, and links the passing run. Review the full
+changelog for changes outside that selection.
+
+The repository must allow GitHub Actions to create pull requests under
+**Settings → Actions → General → Workflow permissions**. If creation is
+blocked, the job logs a comparison link for the tested branch. The workflow
+never approves or merges a PR, changes the Marketplace minimum version, or
+updates a running Home Assistant instance.

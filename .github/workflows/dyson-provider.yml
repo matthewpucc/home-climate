@@ -15,6 +15,7 @@ on:
       - .github/workflows/dyson-provider.yml
       - scripts/dyson_releases.cjs
       - tests_release/dyson_releases.test.cjs
+      - requirements/homeassistant/requirements.txt
       - docs/provider/**
       - custom_components/house_climate/dyson_shadow.py
       - custom_components/house_climate/controller/dyson_feedback.py
@@ -64,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build test dependencies without upstream source
-        run: docker build -t dyson-check - < docs/provider/Dockerfile
+        run: docker build -t dyson-check -f docs/provider/Dockerfile requirements/homeassistant
       - name: Exercise stock and patched local MQTT callbacks offline
         env:
           TAG: ${{ matrix.tag }}

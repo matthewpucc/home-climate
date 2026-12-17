@@ -1,6 +1,7 @@
 """Use HA's real sensor serialization, exporter and /api/prometheus renderer."""
 from datetime import timedelta
 from functools import partial
+from inspect import signature
 import logging
 from types import MappingProxyType, SimpleNamespace
 import unittest
@@ -63,10 +64,17 @@ class AuxiliaryPrometheusTests(unittest.IsolatedAsyncioTestCase):
         for kind in ('Counter', 'Gauge'):
             self.enterContext(patch.object(prometheus_client, kind,
                                           partial(getattr(prometheus_client, kind), registry=registry)))
+        # HA 2026.12 removed climate_units from the exporter constructor.
+        units = {}
+        if 'climate_units' in signature(prometheus.PrometheusMetrics).parameters:
+            units['climate_units'] = self.hass.config.units.temperature_unit
         self.exporter = prometheus.PrometheusMetrics(
-            lambda entity_id: entity_id.startswith('sensor.home_climate_auxiliary_'),
-            'homeassistant', self.hass.config.units.temperature_unit, EntityValues(), None, None,
-            ar.async_get(self.hass), dr.async_get(self.hass), er.async_get(self.hass), fr.async_get(self.hass),
+            entity_filter=lambda entity_id: entity_id.startswith('sensor.home_climate_auxiliary_'),
+            namespace='homeassistant', component_config=EntityValues(),
+            override_metric=None, default_metric=None,
+            area_registry=ar.async_get(self.hass), device_registry=dr.async_get(self.hass),
+            entity_registry=er.async_get(self.hass), floor_registry=fr.async_get(self.hass),
+            **units,
         )
         self.unsubscribe = self.hass.bus.async_listen(EVENT_STATE_CHANGED, self.exporter.handle_state_changed_event)
         for sensor in self.sensors.values():

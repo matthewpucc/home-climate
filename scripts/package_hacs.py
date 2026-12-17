@@ -41,7 +41,9 @@ for name in ("README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md",
              "hacs.json", "pyproject.toml", "config.example.toml", "bindings.example.json", ".gitignore",
              "Dockerfile", ".dockerignore", "repository.yaml", "scripts/package_addon.py",
              "scripts/package_hacs.py", "scripts/validate_distribution.py", "scripts/publish_release.cjs",
-             "scripts/dyson_releases.cjs", ".github/workflows/dyson-provider.yml"):
+             "scripts/dyson_releases.cjs", ".github/workflows/dyson-provider.yml",
+             "requirements/homeassistant/requirements.txt", "scripts/check_homeassistant.sh",
+             "scripts/homeassistant_update.cjs", ".github/workflows/home-assistant.yml"):
     public.append(ROOT / name)
 
 workflow = (ROOT / ".github/workflows/container.yml").read_text()
