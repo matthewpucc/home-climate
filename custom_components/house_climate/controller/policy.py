@@ -74,10 +74,12 @@ def head_native_target(config: Config, entity: str, mode: str | None, fahrenheit
 
 
 def call_target_f(config: Config, entity: str, mode: str, comfort: float,
-                  states: dict, climate_unit: str) -> float:
+                  states: dict, climate_unit: str, *, protective=False) -> float:
     """An equipment call setpoint; room probes still decide when the call ends."""
     attrs = states.get(entity, {}).get("attributes", {})
     offset = config.head_heat_call_offset_f if mode == "heat" else config.head_cool_call_offset_f
+    if protective and config.head_protection_call_offset_f is not None:
+        offset = config.head_protection_call_offset_f
     target = comfort
     if offset > 0:
         onboard = attrs.get("current_temperature")
@@ -423,6 +425,14 @@ class Policy:
         cool = self.calls.get((name, "cool"), False)
         previously_active = {"heat": heat, "cool": cool}
         if running_modes is not None:
+            # A brief overshoot must not latch an unserved reversal all the way
+            # to target. Recheck the starting edge until the direction changes.
+            # The reserve forecasts below and emergency arbitration still apply.
+            if self.config.comfort_switch_confirmation_seconds:
+                if self.last_direction == "cool" and "heat" not in running_modes:
+                    heat = False
+                if self.last_direction == "heat" and "cool" not in running_modes:
+                    cool = False
             # A requested call that has not started has no target-reaching
             # hysteresis to retain after its original evidence clears.
             if (name, "heat") in self.forecast_pending and "heat" not in running_modes:
@@ -756,7 +766,10 @@ class Policy:
                 self.candidate = (winner, now)
             held = (now - self.mode_since).total_seconds() if self.mode_since else float("inf")
             candidate_age = (now - self.candidate[1]).total_seconds()
-            confirmed = candidate_age >= self.config.switch_confirmation_seconds
+            confirmation = self.config.switch_confirmation_seconds
+            if not any(scores[winner][:2]):
+                confirmation = max(confirmation, self.config.comfort_switch_confirmation_seconds)
+            confirmed = candidate_age >= confirmation
             # House protection may bypass comfort dwell, but never hardware off-time.
             emergency = scores[winner][0] > scores[self.last_direction][0] or (
                 scores[winner][1] > scores[self.last_direction][1]
@@ -781,7 +794,7 @@ class Policy:
                     # policy eligibility, not a prediction of equipment startup.
                     plan.mode_hold_remaining_seconds = max(
                         settings["mode_hold_minutes"] * 60 - held,
-                        self.config.switch_confirmation_seconds - candidate_age,
+                        confirmation - candidate_age,
                     )
         else:
             self.candidate = None
@@ -798,7 +811,8 @@ class Policy:
             if (protection := self.head_guard.protection(head, winner, rooms, plan.room_targets))
         }
         plan.head_call_targets_f = {
-            key: call_target_f(self.config, self.config.heads[key], winner, target, states, climate_unit)
+            key: call_target_f(self.config, self.config.heads[key], winner, target, states, climate_unit,
+                               protective=key in plan.head_protections)
             for key, target in plan.head_targets_f.items()
         }
         self.update_auxiliary(plan, states, rooms, now)

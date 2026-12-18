@@ -46,6 +46,12 @@ An unstarted forecast request is rechecked while a head waits for minimum off ti
 
 ## Timing and fan behavior
 
+For ordinary comfort calls the native house policy programs the selected room target directly, rounded to a supported setpoint. Limits-only periods retain their own stopping bounds. Preventive reserves and emergencies keep the 5°F equipment offset and onboard temperature compensation. All calls respect equipment limits, including the 65°F cooling floor. The rapid opposite-edge cutoff and 0.5°F restart margin remain active.
+
+Before a comfort-only change of direction, the house requires five minutes of opposing demand and a 20-minute hold measured from the last direction selection. These timers run together. Each comfort decision rechecks the starting edge while the reversal waits. A room that returns inside its band drops the unserved request. Once selected, conditioning still aims for the target. Protection keeps its existing priority and timing.
+
+After a head reports the requested Heat or Cool mode and setpoint, the native controller requests blower mode `medium` once per ordinary run if advertised and needed. It leaves unsupported modes, manual heads, active blower trials and their cleanup alone. A later blower edit stands for the rest of the run. The setting can persist when the head stops. This does not set a purifier percentage or establish physical blower speed. Generic file configurations retain their existing defaults.
+
 Comfort decisions run every 90 seconds; maintenance runs every 15 seconds. An acknowledged head run normally lasts at least 5 minutes, and a stopped head waits 3 minutes before restarting. A run begins after both the mode and exact target are confirmed. House protection, an opposing comfort boundary on ordinary calls, missing measurements, direction changes, and recovery may stop it sooner.
 
 Primary's purifier is 60% from 10 p.m.–9 a.m., including the 5–9 a.m. morning period, and off otherwise. Guest circulation accompanies conditioning. Office and entertainment fans move the bonus head's air toward the office. The living Dyson may circulate without heat where the room plan calls for it and whole-device supply/fault restrictions permit it.

@@ -267,9 +267,29 @@ class TrialTests(ShadowFixture):
         self.assertTrue((await self.action("status"))["active"])
         self.assertFalse(self.calls)
 
-    async def test_wifi_missing_past_guard_deadline_low_watts_cannot_hold_power(self):
+    async def test_wifi_reconnect_in_third_minute_can_be_acknowledged(self):
         await self.prepare_recovery()
-        await self.report(91, self.bindings.heater_power, "2", unit_of_measurement="W")
+        b = self.bindings
+        await self.report(150, b.heater_power, "2", unit_of_measurement="W")
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "observing")
+        self.assertTrue(self.guard.blocked)
+        await self.transition(ConfigEntryState.SETUP_IN_PROGRESS, ConfigEntryState.LOADED)
+        await self.report(160, b.heater, "off", hvac_action="off")
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "ready")
+        self.assertEqual((await self.action("status"))["last_startup"]["ha_off_seconds"], 159)
+        self.assertTrue(await self.guard.async_acknowledge_emergency())
+        self.assertTrue(self.guard.diagnostics["latched"])
+        self.assertFalse(self.calls)
+
+    async def test_wifi_missing_at_three_minutes_low_watts_cannot_hold_power(self):
+        await self.prepare_recovery()
+        await self.report(179, self.bindings.heater_power, "2", unit_of_measurement="W")
+        await asyncio.sleep(.15)
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "observing")
+        self.assertFalse(self.calls)
+        await self.report(180, self.bindings.heater_power, "2", unit_of_measurement="W")
         await asyncio.sleep(.2)
         self.runtime.status["power_guard"] = self.guard.diagnostics
         result = await self.action("status")
@@ -278,7 +298,7 @@ class TrialTests(ShadowFixture):
         self.assertTrue(result["guard_latched"])
         self.assertEqual(result["supervised_recovery"], "failed")
         self.assertNotIn("ha_off_seconds", result["last_startup"])
-        self.assertEqual(result["last_startup"]["relay_off_seconds"], 90)
+        self.assertEqual(result["last_startup"]["relay_off_seconds"], 179)
         self.assertEqual(self.hass.states.get(self.bindings.heater_switch).state, "off")
         self.assertIn(("switch", "turn_off"), self.calls)
         self.assertNotIn(("switch", "turn_on"), self.calls)

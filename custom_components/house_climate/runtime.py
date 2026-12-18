@@ -14,7 +14,7 @@ import time
 from types import SimpleNamespace
 
 from homeassistant.core import callback, Context
-from homeassistant.components.climate.const import DATA_COMPONENT
+from homeassistant.components.climate.const import ClimateEntityFeature, DATA_COMPONENT
 from homeassistant.helpers.temperature import display_temp
 from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -24,6 +24,7 @@ from .handoff import notification_disposition
 from .const import SIGNAL_STATUS
 from .controller.__main__ import run_loop
 from .controller.ha import HAActivationDeferred, HAError, HAStopping
+from .controller.head_fan_investigation import fan_evidence
 from .controller.config import Settings
 from .controller.auxiliary_target import AuxiliaryTarget, trusted_auxiliary_state
 from .controller.window_authorization import WindowAuthorization, check_window_authorization
@@ -97,11 +98,21 @@ def controller_entity_ids(config):
     return frozenset(entities)
 
 
+@dataclass(frozen=True)
+class ComfortBlower:
+    entity: str
+    direction: str
+    target: float
+    baseline: str
+
+
 class NativeActivationDispatch:
     """Serialize worker abandonment with HA-loop dispatch for one positive call."""
 
     def __init__(self, deadline, window_authorization=None, auxiliary_target=None,
-                 airflow_authorization=None, fan_trial_token=None, reserve_split=None, reserve_epoch=None):
+                 airflow_authorization=None, fan_trial_token=None, reserve_split=None, reserve_epoch=None,
+                 comfort_blower=None):
+        self.comfort_blower = comfort_blower
         self.reserve_split = reserve_split
         self.reserve_epoch = reserve_epoch
         self.fan_trial_token = fan_trial_token
@@ -170,7 +181,7 @@ class NativeAPI:
 
     def request(self, path, body=None, *, window_authorization=None,
                 activation_deadline=None, auxiliary_target=None, airflow_authorization=None, fan_trial_token=None,
-                reserve_split=None, mode_recovery_reason=None):
+                reserve_split=None, mode_recovery_reason=None, comfort_blower=None):
         if body is not None and not self.live:
             raise HAError("Shadow mode forbids all service calls")
         if threading.get_ident() == self.hass.loop_thread_id:
@@ -219,7 +230,8 @@ class NativeAPI:
             if deadline <= time.monotonic():
                 raise HAActivationDeferred("Activation deadline expired before dispatch")
         dispatch = (NativeActivationDispatch(deadline, window_authorization, auxiliary_target,
-                                             airflow_authorization, fan_trial_token, reserve_split, reserve_epoch)
+                                             airflow_authorization, fan_trial_token, reserve_split, reserve_epoch,
+                                             comfort_blower)
                     if activation and (self.controls is not None or window_authorization is not None
                                        or bounded_activation or auxiliary_target is not None
                                        or airflow_authorization is not None or cooling) else None)
@@ -718,10 +730,13 @@ class NativeAPI:
             actual_domain, actual_service, actual_body = validate_dispatch(
                 self, dispatch.airflow_authorization, service, body)
         if domain == "climate" and service == "set_fan_mode":
-            if self.head_fan_trials is None or dispatch is None:
+            if dispatch is not None and dispatch.comfort_blower is not None:
+                self._check_comfort_blower(dispatch.comfort_blower, body)
+            elif self.head_fan_trials is None or dispatch is None:
                 raise HAActivationDeferred("Fan dispatch requires a current trial reservation")
-            self.head_fan_trials.validate_dispatch(dispatch.fan_trial_token,
-                                                   body.get("entity_id"), body.get("fan_mode"))
+            else:
+                self.head_fan_trials.validate_dispatch(dispatch.fan_trial_token,
+                                                       body.get("entity_id"), body.get("fan_mode"))
         # The logical target remains authoritative even if the typed adapter
         # translated the service/address. Refusal precedes dispatch accounting.
         check_head_write(controls, body.get("entity_id"), head_revision)
@@ -906,6 +921,44 @@ class NativeAPI:
         if not math.isfinite(deadline):
             raise HAActivationDeferred("Activation deadline must be a finite monotonic time")
         return deadline
+
+    def _blower_reserved(self, entity):
+        manager = self.head_fan_trials
+        if self.controls is None or manager is None or manager.error:
+            return True
+        trial = manager.trial
+        recovery = (self.controls.handoff or {}).get("blower_recovery", {}).get(entity)
+        return bool((trial and trial.entity_id == entity and trial.stage not in {"complete", "cancelled"})
+                    or (recovery and recovery.get("stage") not in {"complete", "superseded"}))
+
+    def set_comfort_blower(self, entity, direction, target, baseline):
+        if self._blower_reserved(entity):
+            return
+        self.request("services/climate/set_fan_mode",
+                     {"entity_id": entity, "fan_mode": self.config.head_comfort_fan_mode},
+                     activation_deadline=time.monotonic() + 1,
+                     comfort_blower=ComfortBlower(entity, direction, target, baseline))
+
+    def _check_comfort_blower(self, ticket, body):
+        """On HA's loop, require the same acknowledged run and blower setting."""
+        entity = ticket.entity
+        mode = self.config.head_comfort_fan_mode
+        state = self.hass.states.get(entity)
+        if (not mode or body != {"entity_id": entity, "fan_mode": mode}
+                or entity not in self.config.heads.values() or self._blower_reserved(entity)
+                or ticket.direction not in ("heat", "cool") or not state or state.state != ticket.direction
+                or self.uncertain_service_jobs({entity})
+                or any(job is not asyncio.current_task() for job in self.service_jobs({entity}))):
+            raise HAActivationDeferred("Comfort blower no longer has an eligible heat-pump call")
+        evidence = fan_evidence(state.as_dict())
+        target = state.attributes.get("temperature")
+        features = state.attributes.get("supported_features")
+        if (mode not in evidence["advertised_modes"] or not ticket.baseline or ticket.baseline == mode
+                or evidence["reported_mode"] != ticket.baseline
+                or (features is not None and (not isinstance(features, int)
+                    or not features & ClimateEntityFeature.FAN_MODE))
+                or type(target) not in (int, float) or not abs(target - ticket.target) < .05):
+            raise HAActivationDeferred("Head setpoint or blower evidence changed before dispatch")
 
     def fan_trial_step(self, executor, plan):
         manager = self.head_fan_trials

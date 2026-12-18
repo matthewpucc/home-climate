@@ -9,7 +9,7 @@ the device connection goes directly to the heater over the LAN.
 
 ## Run a temporary trial
 
-Starting in Home Climate 0.9.51, an administrator can run a read-only trial
+Starting in Home Climate 0.9.52, an administrator can run a read-only trial
 using `hass_dyson` 0.40.1, a local-only 527K HP2 De-NOx and a dedicated
 heater watt sensor. The trial uses the existing house bindings. Installation
 leaves it off. The controller retains its own live settings and remains the
@@ -65,11 +65,13 @@ are independent.
 
 | Interval | Starts | What must happen |
 | --- | --- | --- |
-| 90-second supervised window | When the guard begins arming | Wait for `armed` before local restoration. The guard needs a trusted relay transition, a fresh heater Off report in HA and fresh dedicated watts below 100 W after the transition. Acknowledge only at `ready`, before the window closes. |
+| 3-minute supervised window | When the guard begins arming | Wait for `armed` before local restoration. The guard needs a trusted relay transition, a fresh heater Off report in HA and fresh dedicated watts below 100 W after the transition. Acknowledge only at `ready`, before the window closes. |
 | 60 seconds of safe evidence | After verified acknowledgement, once safety conditions hold | Keep the heater Off and readings valid. The manual lockout can clear while the ordinary latch remains set. Any remaining five-minute trip cooldown still applies. |
 | 24-hour observation | Trial Start | Collect feedback only. Neither the observation period nor an MQTT event changes the other clocks. |
 
-The 90 seconds include device boot, Wi-Fi, provider setup and operator response.
+The three minutes include device boot, Wi-Fi, provider setup and operator
+response. This guard deadline applies even when the trial is off. A relay
+transition or a new report cannot restart the clock.
 Home Assistant setup retries can be many minutes apart. If a timely reconnect
 is unlikely, leave the heater isolated. A timeout can trigger a dedicated
 cutoff even at low watts. Do not repeatedly cycle the relay or bypass a
