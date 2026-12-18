@@ -50,6 +50,7 @@ class ShadowComparison:
     frame_timing: str | None
     climate_timing: str | None
     meter_timing: str | None
+    event_age: float | None = None
 
     @property
     def climate_matches(self) -> bool | None:
@@ -88,7 +89,8 @@ def _timing(now, received, dispatched):
     return "late" if (received - dispatched).total_seconds() > OFF_ACK_SECONDS else "in_window"
 
 
-def _binding(hass, heater, meter):
+def registered_binding(hass, heater, meter):
+    """Pin the registry identities even if the unpowered provider is retrying."""
     registry = er.async_get(hass)
     climate = registry.async_get(heater)
     power = registry.async_get(meter)
@@ -99,18 +101,27 @@ def _binding(hass, heater, meter):
         return None
     device = dr.async_get(hass).async_get(climate.device_id)
     entry = hass.config_entries.async_get_entry(climate.config_entry_id)
-    if (entry is None or entry.domain != "hass_dyson" or entry.state != ConfigEntryState.LOADED
+    if (entry is None or entry.domain != "hass_dyson"
             or device is None or device.model != "527K"):
         return None
-    coordinator = hass.data.get("hass_dyson", {}).get(climate.config_entry_id)
+    return (entry, climate.id, climate.device_id, climate.unique_id,
+            power.id, power.device_id, power.config_entry_id, power.unique_id)
+
+
+def _binding(hass, heater, meter):
+    registered = registered_binding(hass, heater, meter)
+    if registered is None or registered[0].state != ConfigEntryState.LOADED:
+        return None
+    entry, _, device_id, unique_id, *_ = registered
+    device = dr.async_get(hass).async_get(device_id)
+    coordinator = hass.data.get("hass_dyson", {}).get(entry.entry_id)
     provider = getattr(coordinator, "device", None)
     if (provider is None or getattr(provider, "connection_type", None) != "local_only"
             or not provider.serial_number or not provider.mqtt_prefix
             or ("hass_dyson", provider.serial_number) not in device.identifiers
-            or climate.unique_id != f"{provider.serial_number}_climate"):
+            or unique_id != f"{provider.serial_number}_climate"):
         return None
-    return (provider, entry, climate.id, climate.device_id, power.id, power.device_id,
-            power.config_entry_id, provider.mqtt_prefix)
+    return (provider, *registered, provider.mqtt_prefix)
 
 
 def _field(value, allowed):
@@ -150,8 +161,11 @@ class DysonShadow:
             if open_frames is not None:
                 self._read, close = open_frames()
                 self._cleanup.callback(close)
-            owner.async_on_unload(self.close)
-            entry.async_on_unload(self.close)
+            # A timed trial owns both lifecycle listeners itself. Registering a
+            # new permanent unload callback on every Start would retain readers.
+            if entry is not None:
+                owner.async_on_unload(self.close)
+                entry.async_on_unload(self.close)
         except Exception:
             self.close()
 
@@ -251,9 +265,11 @@ class DysonShadow:
         meter_age = _report_age(now, meter)
         power = power_observation(meter) if fresh(meter_age) else None
         watts = (power.value if power and isfinite(power.value) and power.value >= 0 else None)
+        event_age = _age(now, event[0]) if event else None
         return ShadowComparison(
             generation=generation,
-            unverified_event=event[1] if event and fresh(_age(now, event[0])) else None,
+            unverified_event=event[1] if fresh(event_age) else None,
+            event_age=event_age,
             native=native, climate=reported, watts=watts,
             native_age=native_age, climate_age=climate_age, meter_age=meter_age,
             frame_timing=_timing(now, received, dispatched_at),

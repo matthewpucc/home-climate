@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.52
+
+- Add an admin-only, read-only Dyson shadow trial on the existing local connection. Start it while the heater is isolated to observe provider startup, Home Assistant feedback and dedicated watts. It ends on Stop, reload, restart or after 24 hours. It never restores power, acknowledges recovery or dispatches heater commands.
+- Extend the supervised wall-relay recovery window from 90 seconds to three minutes for Wi-Fi startup, fresh Off and low-watt reports, and manual acknowledgement. This applies even with the trial disabled. Unsafe readings still trigger an immediate cutoff request. The 60-second safe interval and five-minute trip cooldown are unchanged.
+
 ## 0.9.51
 
 - The native house policy now sends each heat pump its selected room target for ordinary comfort calls. It requests Medium once per acknowledged run when the head advertises that speed. Purifier schedules and auxiliary control stay separate.

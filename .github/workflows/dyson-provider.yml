@@ -18,8 +18,10 @@ on:
       - requirements/homeassistant/requirements.txt
       - docs/provider/**
       - custom_components/house_climate/dyson_shadow.py
+      - custom_components/house_climate/dyson_trial.py
       - custom_components/house_climate/controller/dyson_feedback.py
       - tests_homeassistant/test_dyson_shadow.py
+      - tests_homeassistant/test_dyson_trial.py
 
 permissions:
   contents: read

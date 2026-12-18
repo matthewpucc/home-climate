@@ -520,12 +520,15 @@ and able to cut it locally, use **Run one supervised heater recovery from
 lockout**. Start with the dedicated relay locally verified Off and no pending
 auxiliary work. Do not treat a lamp-only test as proof of heater Off.
 
-The action opens one 90-second window; it does not turn on the relay or request
-heat. Once **Heater power guard** reports `supervised_recovery.status: armed`,
-the operator may restore the relay locally. It must report a trusted manual
-Off-to-On transition. Only after it shows `ready` may the operator press
-**Acknowledge heater power recovery**. Fresh native mode Off and low dedicated
-watts after that transition are still required. Normal cooldown applies.
+The three-minute window starts when the guard begins arming. It includes
+manual restoration, Wi-Fi startup, provider setup and acknowledgement.
+The action leaves the relay Off and never requests heat. Wait for **Heater
+power guard** to report `supervised_recovery.status: armed` before restoring
+the relay locally. After a trusted manual Off-to-On transition, the guard
+requires fresh native mode Off and fresh dedicated power below 100 W.
+Press **Acknowledge heater power recovery** only at `ready` and before the
+three minutes expire. The separate 60 seconds of safe readings follow
+acknowledgement. Any remaining five-minute trip cooldown still applies.
 
 High draw, active heating, contradictory relay feedback, loss of verified
 evidence, or timeout keeps the latch and requests dedicated relay Off where

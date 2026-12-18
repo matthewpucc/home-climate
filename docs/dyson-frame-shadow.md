@@ -7,12 +7,82 @@ The [30-second heartbeat](https://github.com/cmgrayb/hass-dyson/blob/8b243a9a5ac
 uses the provider's existing client. With [`local_only`](https://github.com/cmgrayb/hass-dyson/blob/8b243a9a5ac1742e3221a7ed5601d14f238b161f/custom_components/hass_dyson/device.py#L653-L657)
 the device connection goes directly to the heater over the LAN.
 
+## Run a temporary trial
+
+Starting in Home Climate 0.9.52, an administrator can run a read-only trial
+using `hass_dyson` 0.40.1, a local-only 527K HP2 De-NOx and a dedicated
+heater watt sensor. The trial uses the existing house bindings. Installation
+leaves it off. The controller retains its own live settings and remains the
+sole command owner.
+
+In **Developer Tools → Actions**, select **Home Climate → Observe Dyson heater
+in shadow mode** and run **Start** directly as an administrator. You can
+also use YAML.
+
+```yaml
+action: house_climate.dyson_shadow_trial
+data:
+  operation: start
+```
+
+Use `operation: status` to inspect the trial and `operation: stop` to detach
+and discard the capture. Starting an active trial keeps the original
+deadline. The 24 hours include time spent waiting for power or a connection.
+Reloading either entry, restarting Home Assistant or replacing a binding ends
+the trial. A normal connection retry on the same entry can continue it.
+The trial keeps no settings or samples on disk.
+
+### Read the response
+
+- `waiting_for_provider` means the trial is active but the heater's entry
+  has not loaded. This is expected during a power cutoff. The trial waits for
+  Home Assistant's own setup retries without requesting a reconnect.
+- `listening` means the callback is registered. Check `latest` for fresh
+  evidence. A missing report or unavailable watt reading remains unknown.
+- `last_provider_setup_attempt_at` shows the last attempt observed during the
+  trial. `last_startup` measures the first low watt report, provider load,
+  local callback, HA mode/action Off and any subsequent relay Off from an
+  observed relay Off-to-On transition. These are diagnostic receipt times.
+  A field stays absent if no qualifying event was observed.
+- `recent` retains up to 12 sanitized snapshots in memory. `updates` counts
+  coalesced wakeups, including disconnects. It cannot measure packet count.
+  The trial uses 35 seconds as a diagnostic freshness limit, independent of
+  all guard deadlines.
+- `guard_latched`, `guard_blocked`, `power_cut_confirmed`,
+  `manual_recovery_required` and `supervised_recovery` mirror the controller's
+  published status. Use **Heater power guard** for the recovery decision.
+
+### Observing a supervised wall-relay recovery
+
+Start the trial while the heater remains isolated. Verify `active: true`
+and check that the latch and relay status are unchanged. Starting the trial
+does not authorize a restoration. Keep the relay off if the cause of the
+shutdown is unresolved or the operator cannot supervise the entire procedure.
+
+Use the [existing recovery procedure](heater-emergency-cutoff.md#supervised-wall-relay-recovery)
+only during a separately authorized, locally attended session. The clocks
+are independent.
+
+| Interval | Starts | What must happen |
+| --- | --- | --- |
+| 3-minute supervised window | When the guard begins arming | Wait for `armed` before local restoration. The guard needs a trusted relay transition, a fresh heater Off report in HA and fresh dedicated watts below 100 W after the transition. Acknowledge only at `ready`, before the window closes. |
+| 60 seconds of safe evidence | After verified acknowledgement, once safety conditions hold | Keep the heater Off and readings valid. The manual lockout can clear while the ordinary latch remains set. Any remaining five-minute trip cooldown still applies. |
+| 24-hour observation | Trial Start | Collect feedback only. Neither the observation period nor an MQTT event changes the other clocks. |
+
+The three minutes include device boot, Wi-Fi, provider setup and operator
+response. This guard deadline applies even when the trial is off. A relay
+transition or a new report cannot restart the clock.
+Home Assistant setup retries can be many minutes apart. If a timely reconnect
+is unlikely, leave the heater isolated. A timeout can trigger a dedicated
+cutoff even at low watts. Do not repeatedly cycle the relay or bypass a
+lockout. Once the guard releases the ordinary latch, existing live room demand
+can again request heat. The trial itself never requests heat.
+
 ## What the callback can tell us
 
-[DysonShadow](../custom_components/house_climate/dyson_shadow.py) is a development
-adapter for `hass_dyson` 0.40.1 and the 527K HP2 De-NOx. It defaults to disabled.
-Only a test harness instantiates it. Production setup, command dispatch, guard
-state, cutoff and recovery are unchanged.
+[DysonShadow](../custom_components/house_climate/dyson_shadow.py) provides the
+reader. The [trial](../custom_components/house_climate/dyson_trial.py) owns the
+deadline, lifecycle listeners and one asynchronous consumer.
 
 In a harness, construct `DysonShadow(hass, entry, power_bindings, max_age=35, enabled=True)`
 once on the HA loop after the provider has loaded. The age in seconds is a
