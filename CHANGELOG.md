@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.51
+
+- Add an admin-only, read-only Dyson shadow trial on the existing local connection. Start it while the heater is isolated to observe provider startup, Home Assistant feedback and dedicated watts. It ends on Stop, reload, restart or after 24 hours. It never restores power, acknowledges recovery or dispatches heater commands.
+- Keep the existing guard in charge throughout supervised recovery and cooldown. A stock provider callback remains unverified.
+
 ## 0.9.50
 
 - Add offline typed auxiliary device interfaces and a conservative Dyson feedback decoder. These are not wired into the live controller; heater cutoff, recovery, and device bindings are unchanged.

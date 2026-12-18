@@ -1,3 +1,26 @@
+dyson_shadow_trial:
+  name: Observe Dyson heater in shadow mode
+  description: >-
+    Start, inspect or stop a read-only trial on the existing local connection.
+    It can wait while the heater is isolated. The trial ends after 24 hours
+    or when either integration reloads. Only an administrator can run it.
+    It never restores power, clears a lockout or commands the heater.
+  fields:
+    operation:
+      name: Operation
+      description: Starting an active trial keeps the original deadline.
+      required: true
+      default: status
+      selector:
+        select:
+          options:
+            - label: Start
+              value: start
+            - label: Status
+              value: status
+            - label: Stop
+              value: stop
+
 generate_package:
   name: Generate control and watchdog configuration
   description: >-

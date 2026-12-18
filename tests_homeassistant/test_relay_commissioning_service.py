@@ -60,6 +60,7 @@ class RelayCommissioningServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_registers_without_starting_a_test_and_requires_explicit_true(self):
         self.assertTrue(self.hass.services.has_service(DOMAIN, "commission_heater_relay"))
+        self.assertTrue(self.hass.services.has_service(DOMAIN, "dyson_shadow_trial"))
         self.guard.async_commission_relay.assert_not_awaited()
         for data in ({}, {"confirm": False}, {"confirm": 1}, {"confirm": "true"},
                      {"confirm": None}, {"confirm": True, "bypass": True}):
@@ -140,6 +141,7 @@ class RelayCommissioningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.runtime.async_stop.return_value = True
         self.assertTrue(await integration.async_unload_entry(self.hass, self.entry))
         self.assertFalse(self.hass.services.has_service(DOMAIN, "commission_heater_relay"))
+        self.assertFalse(self.hass.services.has_service(DOMAIN, "dyson_shadow_trial"))
         self.assertFalse(self.hass.services.has_service(DOMAIN, "approve_heater_restore"))
         self.assertFalse(self.hass.services.has_service(DOMAIN, "supervised_heater_restore"))
         self.assertNotIn(DOMAIN, self.hass.data)

@@ -20,7 +20,7 @@ OFF = ("OFF", "OFF", "OFF")
 REPORT = {"msg": "CURRENT-STATE", "product-state": dict(zip(("fpwr", "hmod", "hsta"), OFF))}
 
 
-class ShadowTests(unittest.IsolatedAsyncioTestCase):
+class ShadowFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.hass = HomeAssistant(directory)
@@ -46,11 +46,9 @@ class ShadowTests(unittest.IsolatedAsyncioTestCase):
         self.hass.data["hass_dyson"] = {self.owner.entry_id: self.coordinator}
         self.climate("off", "off")
         self.meter("0")
-        self.service = self.enterContext(patch.object(type(self.hass.services), "async_call"))
         self.enterContext(patch("custom_components.house_climate.dyson_shadow.utcnow", return_value=NOW))
 
     async def asyncTearDown(self):
-        self.service.assert_not_called()
         await self.hass.async_stop()
 
     def entity(self, platform, domain, model, serial):
@@ -76,6 +74,15 @@ class ShadowTests(unittest.IsolatedAsyncioTestCase):
         entity = self.bindings.heater_power
         self.hass.states.async_set(entity, value, {"unit_of_measurement": unit, **attrs})
         self.hass.states.get(entity).last_reported = stamp
+
+class ShadowTests(ShadowFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.service = self.enterContext(patch.object(type(self.hass.services), "async_call"))
+
+    async def asyncTearDown(self):
+        self.service.assert_not_called()
+        await super().asyncTearDown()
 
     def start(self, *, frames=False, **options):
         if frames:
