@@ -251,6 +251,8 @@ class Config:
     head_minimum_off_seconds: float = 180
     head_heat_call_offset_f: float = 5
     head_cool_call_offset_f: float = 5
+    head_protection_call_offset_f: float | None = None
+    head_comfort_fan_mode: str | None = None
     head_cool_min_f: dict[str, float] = field(default_factory=dict)
     whole_fahrenheit_heads: tuple[str, ...] = ()
     sensor_stale_seconds: float = 900
@@ -259,6 +261,7 @@ class Config:
     forecast_minutes: float = 10
     mode_hold_seconds: float = 1200
     switch_confirmation_seconds: float = 120
+    comfort_switch_confirmation_seconds: float = 0
     off_settle_seconds: float = 180
     command_timeout_seconds: float = 45
     head_activation_timeout_seconds: float = 120
@@ -297,6 +300,10 @@ class Config:
     @property
     def climate_entities(self):
         return [*self.heads.values(), *([self.heater_entity] if self.heater_entity else [])]
+
+    def guard_comfort_edges(self, mode):
+        """Explicit house protection keeps soft cutoffs even with direct setpoints."""
+        return self.protection is not None or getattr(self, f"head_{mode}_call_offset_f") > 0
 
     @classmethod
     def load(cls, path):
@@ -542,7 +549,8 @@ class Config:
                      "command_timeout_seconds", "switch_confirmation_seconds"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be finite and positive")
-        for name in ("decision_interval_seconds", "head_minimum_run_seconds", "head_minimum_off_seconds"):
+        for name in ("decision_interval_seconds", "head_minimum_run_seconds", "head_minimum_off_seconds",
+                     "comfort_switch_confirmation_seconds"):
             value = getattr(self, name)
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not math.isfinite(value) or value < 0
@@ -579,8 +587,13 @@ class Config:
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not math.isfinite(value) or not -40 <= value <= 140):
                 raise ValueError("Cooling minimums must be finite temperatures from -40 to 140°F")
-        for name in ("head_heat_call_offset_f", "head_cool_call_offset_f"):
+        if self.head_comfort_fan_mode is not None and (
+                not isinstance(self.head_comfort_fan_mode, str) or not self.head_comfort_fan_mode.strip()):
+            raise ValueError("head_comfort_fan_mode must be a nonempty mode name")
+        for name in ("head_heat_call_offset_f", "head_cool_call_offset_f", "head_protection_call_offset_f"):
             value = getattr(self, name)
+            if name == "head_protection_call_offset_f" and value is None:
+                continue
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not math.isfinite(value) or not 0 <= value <= 20):
                 raise ValueError(f"{name} must be a finite temperature difference from 0 to 20°F")

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.51
+
+- The native house policy now sends each heat pump its selected room target for ordinary comfort calls. It requests Medium once per acknowledged run when the head advertises that speed. Purifier schedules and auxiliary control stay separate.
+- Comfort reversals require five minutes of demand alongside the existing 20-minute direction hold. A pending reversal clears if the room returns inside its band. House protection keeps its stronger setpoints, timing and safety cutoffs.
+
 ## 0.9.50
 
 - Add offline typed auxiliary device interfaces and a conservative Dyson feedback decoder. These are not wired into the live controller; heater cutoff, recovery, and device bindings are unchanged.
