@@ -122,9 +122,7 @@ def head_constraint(config, head, mode, rooms, room_targets, *, protection=None,
                            f"{label}: invalid temperature in an attached room")
     if active_protection(config, head, mode, rooms, room_targets, protection, context=context):
         return None
-    # Legacy calls without deliberate thermostat bias keep their slow comfort
-    # behavior. Raw house protections above remain unconditional.
-    if getattr(config, f"head_{mode}_call_offset_f", 0) <= 0:
+    if not config.guard_comfort_edges(mode):
         return None
     for name in names:
         target = room_targets[name]

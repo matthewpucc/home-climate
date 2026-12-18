@@ -8,7 +8,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 
 from .config import Config, Settings
-from .policy import Plan, Policy
+from .policy import Plan, Policy, call_target_f
 from .sensors import Sensors
 from .head_guard import protection_requested
 from .protection_context import limits
@@ -147,7 +147,12 @@ class DecisionCadence:
             if protection and head in plan.head_targets_f:
                 plan.head_protections[head] = protection
             else:
-                plan.head_protections.pop(head, None)
+                previous = plan.head_protections.pop(head, None)
+                if (previous and head in plan.head_targets_f
+                        and self.config.head_protection_call_offset_f is not None):
+                    # Release a stronger protective setpoint along with its authority.
+                    plan.head_call_targets_f[head] = call_target_f(
+                        self.config, entity, plan.mode, plan.head_targets_f[head], states, climate_unit)
             modes = states.get(entity, {}).get("attributes", {}).get("hvac_modes") or []
             unmet = {}
             for mode in requested:

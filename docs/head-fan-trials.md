@@ -1,7 +1,7 @@
 # Bounded heat-pump blower trials
 
-This is **opt-in test plumbing, not an adaptive fan policy**. Installation enrolls
-nothing and changes no blower speed. It does not control room purifiers, vane
+Trials remain opt-in. The native house policy's [ordinary Medium blower request](control.md#timing-and-fan-behavior)
+is separate and yields to an enrolled trial. The trial does not control room purifiers, vane
 angles, setpoints, demand, changeover delays, or auxiliary equipment. No Kumo
 fork or integration changes are required.
 

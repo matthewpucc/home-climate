@@ -9,6 +9,7 @@ from .config import Config
 from .diagnostics import HeadTransitions
 from .ha import HAActivationDeferred, HAError
 from .head_guard import head_constraint
+from .head_fan_investigation import fan_evidence
 from .manual_head_direction import manual_heads_off, permits_direction, read_scope, trusted_mode
 from .protection_context import limits
 from .policy import Plan, call_target_f, head_native_target, native_target, uses_whole_fahrenheit
@@ -73,6 +74,7 @@ class HeadCycle:
     call_target_f: float | None = None
     target_native: float | None = None
     profile_signature: tuple | None = None
+    fan_handled: bool = False
 
 
 @dataclass
@@ -648,6 +650,7 @@ class Executor:
             return
         if cycle.mode != mode or cycle.run_since is None:
             cycle.mode, cycle.run_since = mode, now
+            cycle.fan_handled = False
             self._off_requested_since_activation.discard(entity)
         self._acknowledged_head_modes[entity] = mode
         cycle.off_since = None
@@ -705,10 +708,8 @@ class Executor:
                 if not all(math.isfinite(value) for value in
                            (low, high, lower, upper, temperature)):
                     return False
-                # Unbiased legacy calls retain their conservative minimum-run
-                # veto. Biased calls share policy/maintenance's house-priority
-                # and comfort rules, including fresh protection validation.
-                if getattr(self.config, f"head_{self.direction}_call_offset_f", 0) <= 0:
+                # Legacy direct calls retain their conservative minimum-run veto.
+                if not self.config.guard_comfort_edges(self.direction):
                     if self.direction == "cool" and temperature <= lower:
                         return False
                     if self.direction == "heat" and temperature >= upper:
@@ -747,6 +748,9 @@ class Executor:
             plan.mode = self.direction
             plan.head_targets_f[key] = cycle.target_f
             plan.head_call_targets_f[key] = cycle.call_target_f
+            if self.config.head_protection_call_offset_f is not None and key not in plan.head_protections:
+                plan.head_call_targets_f[key] = call_target_f(
+                    self.config, entity, self.direction, cycle.target_f, states, self.unit)
             self.cycle_holds[entity] = {
                 "kind": "minimum_run", "remaining_seconds": remaining,
                 "reason": "Finishing minimum heat-pump run",
@@ -1452,10 +1456,46 @@ class Executor:
                 self.fan(entity, percentage, plan, self._states, now, minimum_percentage=minimum)
             finally:
                 self._fan_airflow_ticket = None
+        self._comfort_blowers(plan)
         for entity, issue in self.device_issues.items():
             warning = f"Climate device {entity}: {issue}; retrying independently"
             if warning not in plan.warnings:
                 plan.warnings.append(warning)
+
+    def _comfort_blowers(self, plan):
+        """One optional adjustment after HVAC acknowledgement, never a start."""
+        mode = self.config.head_comfort_fan_mode
+        adjust = getattr(self.ha, "set_comfort_blower", None)
+        if (not mode or not callable(adjust) or self.phase != "running"
+                or plan.mode != self.direction or plan.mode not in ("heat", "cool")
+                or plan.reserve_split_ticket or plan.reserve_split_stop_shared):
+            return
+        managed = self._managed_heads(self._states)
+        for key in plan.head_targets_f:
+            entity = self.config.heads[key]
+            cycle = self.head_cycles[entity]
+            if (cycle.fan_handled or entity not in managed or key in plan.inhibited_heads
+                    or key in plan.head_protections or key in plan.window_authorization_heads
+                    or entity in self.pending or entity in self.recoveries or entity in self.device_issues
+                    or entity in self.capability_blocks or entity in self.cycle_holds
+                    or cycle.mode != plan.mode or cycle.run_since is None or cycle.target_native is None
+                    or cycle.call_target_f != plan.head_call_targets_f.get(key)):
+                continue
+            evidence = fan_evidence(self._states.get(entity, {}))
+            baseline = evidence["reported_mode"]
+            if not baseline or mode not in evidence["advertised_modes"]:
+                continue
+            # Do not fight a later manual change or repeat an uncertain write.
+            cycle.fan_handled = True
+            if baseline == mode:
+                continue
+            try:
+                adjust(entity, plan.mode, cycle.target_native, baseline)
+            except HAActivationDeferred:
+                # No service started. Recheck all eligibility on the next tick.
+                cycle.fan_handled = False
+            except (HAError, TimeoutError) as exc:
+                plan.warnings.append(f"{key}: optional blower adjustment failed: {exc}")
 
     def _observe_repair_epochs(self, states, now):
         """A reload may finish without an unavailable poll; never reuse its ACKs."""
@@ -1560,7 +1600,8 @@ class Executor:
                     continue
                 call = plan.head_call_targets_f.get(key)
                 if call is None:
-                    call = call_target_f(self.config, entity, plan.mode, target, states, self.unit)
+                    call = call_target_f(self.config, entity, plan.mode, target, states, self.unit,
+                                         protective=key in plan.head_protections)
                 try:
                     # Fresh capability limits may differ from the cached policy
                     # snapshot; this never recalculates bias from a changing sensor.
