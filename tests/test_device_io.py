@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 
 from house_climate.device_io import (
     ClimateDevice, CutoffSwitch, Issue, Observation, Outcome, PowerMeter, Source, Submission,
@@ -73,6 +74,32 @@ class DeviceIOTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result.observation, sample)
         self.assertEqual(result.attempts, 1)
         self.assertIs(result.outcome, Outcome.SENT_UNCONFIRMED)
+
+    async def test_final_read_at_deadline_keeps_prior_sample_without_confirming(self):
+        cached = Observation("off", self.instant, Source.DEVICE)
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        elapsed = 0
+        reads = 0
+
+        async def read():
+            nonlocal elapsed, reads
+            reads += 1
+            if reads == 1:
+                return cached
+            # Cross the deadline inside the reader, before cancellation runs.
+            elapsed = 2
+            return self.sample("off")
+
+        switch = self.device(CutoffSwitch, read, self.sender("relay.off"))
+        with patch.object(loop, "time", lambda: clock() + elapsed):
+            result = await switch.request_off(timeout=1, max_attempts=3)
+        self.assertEqual(reads, 2)
+        self.assertIs(result.observation, cached)
+        self.assertIs(result.outcome, Outcome.SENT_UNCONFIRMED)
+        self.assertIn(Issue.STALE_FEEDBACK, result.issues)
+        self.assertIn(Issue.DEADLINE_EXPIRED, result.issues)
+        self.assertEqual(self.commands, ["relay.off"])
 
     async def test_definite_non_dispatch_and_rejection_vs_uncertainty(self):
         for response, expected in ((Submission.NOT_DISPATCHED, Outcome.NOT_SENT),

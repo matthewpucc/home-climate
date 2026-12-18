@@ -218,6 +218,10 @@ class OffDevice(ReadableDevice[str]):
                         while loop.time() < deadline:
                             evidence = await self.observe(timeout=deadline-loop.time(),
                                                           after=boundary, device_only=True)
+                            # A read can expire before cancellation is delivered.
+                            # Keep the last in-time sample for diagnostics only.
+                            if loop.time() >= deadline:
+                                break
                             latest = evidence.observation
                             issues.update(dict.fromkeys(evidence.issues))
                             if pending:
