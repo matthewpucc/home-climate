@@ -517,8 +517,10 @@ A wall relay with a latched shutdown fault may need time for a cold-starting
 thermostat and meter to report. The regular shutdown retry otherwise recuts the
 relay before either startup report arrives. With the operator beside the heater
 and able to cut it locally, use **Run one supervised heater recovery from
-lockout**. Start with the dedicated relay locally verified Off and no pending
-auxiliary work. Do not treat a lamp-only test as proof of heater Off.
+lockout**. Start with the dedicated relay locally verified Off and no running
+or queued auxiliary jobs. A saved uncertain command can remain quarantined.
+It must refer to the same heater and stay unchanged throughout the attempt.
+Do not treat a lamp-only test as proof of heater Off.
 
 The three-minute window starts when the guard begins arming. It includes
 manual restoration, Wi-Fi startup, provider setup and acknowledgement.
@@ -535,6 +537,49 @@ evidence, or timeout keeps the latch and requests dedicated relay Off where
 needed. Restart never restores the window. Software cannot guarantee the relay
 cut during a power or network failure, so local supervision is required. This
 path does not power-cycle a battery or use shared AC.
+
+#### Before inviting the operator to the heater
+
+1. Confirm Home Climate v0.9.53 or later is loaded, live commands are enabled
+   and auxiliary maintenance mode is off. Confirm the correct heater, dedicated
+   relay and watt meter. Resolve the original shutdown cause first.
+2. Check that the guard is blocked with a shutdown fault, a manual recovery
+   requirement, fresh trusted relay Off feedback and no contradictory draw.
+   No reload, takeover, service, restore or compensating cut may be in progress.
+   A running controller needs a healthy heartbeat. Check current and upcoming
+   room demand because normal automation can resume after the safety waits.
+3. Check the provider's connection and setup retry timing. If it is retrying,
+   plan for a retry after Wi-Fi boot with time left for both reports and
+   acknowledgement. If the next retry falls outside that interval, postpone
+   arming. Start the optional [read-only trial](dyson-frame-shadow.md#observing-a-supervised-wall-relay-recovery)
+   after any reload. The trial has no control authority.
+4. Prepare the guard status and acknowledgement button in advance. Confirm a
+   present operator and immediate local cutoff before running the action.
+   Use one local toggle only after `armed`. Record the arming time.
+
+#### What to do if recovery stalls
+
+| Observation | Response |
+| --- | --- |
+| Reload waits at `device_handoff` with a pending heater | Keep the relay physically isolated. Check for actual jobs first. If only a retained command blocks the old version, plan an attended, graceful Core restart after approval. This interrupts all integrations. Verify version, controller status, retained lockout and fresh relay feedback after restart. Never edit the ownership or guard records. |
+| Refusal, `preparing`, or no confirmed `armed` | Do not operate the relay. Check the reported blocker, maintenance setting, ownership, storage and relay feedback. |
+| `observing` with one or both reports missing | Stay beside the heater. The guard needs both reports after the same On transition. A provider connection, MQTT event or zero reading from before startup cannot replace them. Never extend the window or toggle again. |
+| `ready` | Verify safe local conditions and acknowledge once inside the original three minutes. Acknowledgement rechecks evidence and storage. Wait for `passed` before treating the manual lockout as cleared. |
+| `passed` but still blocked | Check the 60 seconds of continuous safe readings and remaining trip cooldown. Verify the pending heater is reclaimed and the uncertainty cleared. Heat still requires current demand and fresh authorization. |
+| Failed, expired, relay drops out, unexpected heat, or loss of supervision or telemetry | Use the local cutoff immediately if power may be present. Confirm physical isolation. Do not retry or acknowledge late reports. Capture the failure code and diagnostics before a reload. Investigate the cause before scheduling a new supervised attempt. |
+
+The worker and watchdog defer only routine retries during verified isolation
+or an eligible window. A real shutdown request still wins. A repeated On
+attribute report preserves the original transition. An Off–On cycle ends the
+attempt. A failed recovery cannot be acknowledged using later readings.
+If Home Assistant cannot confirm the cutoff, treat the heater as powered.
+
+For diagnosis, record `supervised_recovery.status`, `failure_code` and
+`reason`, and the order of relay, native mode and watt reports. Compare
+`auxiliary_observations.recent_events` with `shutdown_observations.recent_events`
+in downloaded diagnostics. These histories are bounded and reset on reload.
+Keep raw exports private. The [runtime tests](../tests_homeassistant/test_wall_recovery_runtime.py)
+replay the interactions with synthetic devices.
 
 ### Dedicated outlet recovery
 

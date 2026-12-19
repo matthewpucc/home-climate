@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.53
+
+- Keep routine controller and watchdog retries from cutting power during a supervised wall-relay cold start. Explicit stops, active heater modes, high draw, changing ownership and the three-minute deadline still interrupt recovery. A second physical toggle cannot reuse a failed attempt.
+- Verify the saved lockout and recovery acknowledgement by reading them back. Use the acknowledged Off and low watts to settle prior heater cleanup without a redundant stop or a new heating authorization. Expose the reason for an interrupted window in `supervised_recovery.failure_code`.
+
 ## 0.9.52
 
 - Add an admin-only, read-only Dyson shadow trial on the existing local connection. Start it while the heater is isolated to observe provider startup, Home Assistant feedback and dedicated watts. It ends on Stop, reload, restart or after 24 hours. It never restores power, acknowledges recovery or dispatches heater commands.

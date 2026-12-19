@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from .config import Config
 from .diagnostics import HeadTransitions
-from .ha import HAActivationDeferred, HAError
+from .ha import HAActivationDeferred, HAError, HARecoveryOffVerified
 from .head_guard import head_constraint
 from .head_fan_investigation import fan_evidence
 from .manual_head_direction import manual_heads_off, permits_direction, read_scope, trusted_mode
@@ -398,6 +398,14 @@ class Executor:
                     and self.marker(observed) != recovery.baseline):
                 self._clear_recovery(entity)
                 return True
+        except HARecoveryOffVerified:
+            # Retire only the heater retry. The independent recovery evidence
+            # is never a receipt for a command we did not send.
+            if (entity == self.config.heater_entity and self.ready(observed)
+                    and self.reports_off(observed)):
+                self._clear_recovery(entity)
+                return True
+            return False
         except HAActivationDeferred:
             # The adapter rejected dispatch. ensure() restores/removes its
             # tentative Pending, so no new receipt or acknowledgement exists.

@@ -18,6 +18,10 @@ class HAStopping(HAActivationDeferred):
     """An intentional runtime shutdown rejected new work before dispatch."""
 
 
+class HARecoveryOffVerified(HAActivationDeferred):
+    """Manual recovery already verified Off. No retry was dispatched."""
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Do not forward a bearer token to another origin.
