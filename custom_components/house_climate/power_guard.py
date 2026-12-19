@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import dataclass, is_dataclass, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 import logging
 import math
@@ -35,6 +35,10 @@ SOC_GRACE_PRIOR_MAX_AGE_SECONDS = 120.0
 SOC_GRACE_PRIOR_MIN_PERCENT = 50.0
 SOC_GRACE_MIN_PHASE_V = 100.0
 OFF_ACK_SECONDS = 5.0
+# A single sample near Off can include the previous second of heating.
+# Allow 250 ms delivery jitter. Bound the wait for its successor separately.
+WALL_METER_OVERLAP_SECONDS = 1.25
+WALL_METER_FOLLOWUP_SECONDS = 3.0
 WALL_RECOVERY_WINDOW_SECONDS = 180.0
 RESTORE_ACK_SECONDS = 10.0
 SERVICE_TIMEOUT_SECONDS = 5.0
@@ -292,6 +296,43 @@ def evaluate_power(states, bindings: PowerBindings, now=None, *, include_meter=T
     return PowerReading(**values, issue=issue, telemetry_missing=bool(missing))
 
 
+@dataclass
+class _WallStop:
+    """One ordinary, powered wall-heater stop, scoped to the Off task."""
+
+    requested: float
+    deadline: float
+    relay_changed: float
+    off_at: float | None = None
+    high_at: float | None = None
+    low_at: float | None = None
+    failed: bool = False
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def meter(self, stamp, low, now):
+        # Polling and the HA listener can see the same report. Even an
+        # unchanged watt value with a new timestamp is a distinct report.
+        if self.off_at is None or stamp <= self.requested:
+            return
+        if self.low_at is not None and stamp < self.low_at:
+            self.failed = True
+            return
+        if low:
+            if self.high_at is not None and stamp <= self.high_at:
+                self.failed = True
+            self.low_at = stamp
+        elif self.low_at is not None or (self.high_at is not None and self.high_at != stamp):
+            self.failed = True
+        elif self.high_at is None:
+            self.high_at = stamp
+            if abs(stamp - self.off_at) > WALL_METER_OVERLAP_SECONDS:
+                self.failed = True
+            # Keep the original native deadline. Charge any delivery delay
+            # against the follow-up even when the first read is via polling.
+            self.deadline = min(self.deadline, time.monotonic()
+                                + WALL_METER_FOLLOWUP_SECONDS - (now - stamp))
+
+
 class HeaterPowerGuard:
     """HA-loop guard independent of comfort ownership and the worker heartbeat."""
 
@@ -344,6 +385,7 @@ class HeaterPowerGuard:
         self._safe_since = None
         self._off_confirmed = False
         self._off_request_wall = None
+        self._wall_stop: _WallStop | None = None
         self._manual_off_wall = None
         self._wall_observed_off_wall = None
         self._restore_attempts = 0
@@ -564,7 +606,7 @@ class HeaterPowerGuard:
 
     @property
     def blocked(self):
-        return (self._blocked or self._soc_loss_started is not None
+        return (self._blocked or self._wall_stop is not None or self._soc_loss_started is not None
                 or self._closing or self._closed or bool(self._persistence_error)
                 or self._manual_recovery_required or self._emergency_ac_latched
                 or (self.bindings.heater_switch is not None and not self._switch_observed("on"))
@@ -919,7 +961,7 @@ class HeaterPowerGuard:
         """Keep known electrical contradictions from becoming cached Off proof."""
         if self.power_cut_confirmed:
             return True
-        if self._shutdown_contradicted:
+        if self._wall_stop is not None or self._shutdown_contradicted:
             return False
         if self._emergency_ac_latched and _uses_dedicated_meter(self.bindings):
             return False
@@ -968,7 +1010,8 @@ class HeaterPowerGuard:
         This projection grants no restoration permission and clears no fault.
         """
         if (not self._heater_meter_configured or self._identity_mismatch
-                or self._shutdown_contradicted or self._restoring
+                or (self._shutdown_contradicted and not (self.bindings.wall_relay and self.power_cut_confirmed))
+                or self._restoring
                 or self._positive_tasks or self._emergency_service_tasks
                 or self._compensation_pending):
             return False
@@ -1044,6 +1087,9 @@ class HeaterPowerGuard:
     def _shutdown_evidence(self):
         if self._shutdown_contradicted:
             return "contradictory"
+        if self._wall_stop is not None:
+            return ("awaiting_meter_followup" if self._wall_stop.high_at is not None else
+                    "reported_off_unverified" if self._wall_stop.off_at is not None else "not_observed")
         if self.power_cut_confirmed:
             if (_uses_dedicated_meter(self.bindings) and not self._emergency_ac_latched
                     and self._heater_meter_stopped(after=self._cut_request_wall) is not True):
@@ -1120,10 +1166,15 @@ class HeaterPowerGuard:
                  "Home Climate will not apply the automated reserve cutoff." if self.manual_control else
                  "The last qualified battery reading is at or below the 40% reserve. Automated Dyson heat and circulation are inhibited."),
                 severity="critical")
+            shutdown_message = self._reason or "Heater shutdown or isolation requires explicit recovery."
+            if self.bindings.wall_relay and (self._shutdown_fault or self._shutdown_contradicted):
+                shutdown_message = (
+                    "Heater shutdown could not be verified. Check the heater and cut power locally if needed. "
+                    "Leave the relay Off. Supervised manual recovery is required before automation can resume.")
             self.alerts.update("auxiliary_shutdown_fault", bool(self._shutdown_fault or self._shutdown_contradicted
                                or self._emergency_ac_latched),
                 "Home Climate: heater shutdown needs attention",
-                self._reason or "Heater shutdown or isolation requires explicit recovery.", severity="critical")
+                shutdown_message, severity="critical")
             self.alerts.update("auxiliary_retained_recovery", self._retained_cut_recovery_pending,
                 "Home Climate: heater recovery pending",
                 "A saved heater cutoff claim requires supported recovery before automated use.")
@@ -1165,8 +1216,8 @@ class HeaterPowerGuard:
                 "heater_current_configured": self.bindings.heater_current is not None,
                 "heater_power_configured": getattr(self.bindings, "heater_power", None) is not None,
                 "heater_meter_kind": self._heater_meter()[3],
-                "electrical_stop_confirmed": shutdown_active and self._heater_meter_stopped(
-                    after=electrical_boundary) is True,
+                "electrical_stop_confirmed": (shutdown_active and self._wall_stop is None
+                    and self._heater_meter_stopped(after=electrical_boundary) is True),
                 "shutdown_evidence": self._shutdown_evidence(),
                 "shutdown_contradicted": self._shutdown_contradicted,
                 "manual_override": self.manual_control,
@@ -1425,6 +1476,9 @@ class HeaterPowerGuard:
             if _event is not None:
                 self.shutdown_observations.ha_state(_event, self.bindings)
                 entity, state = _event.data.get("entity_id"), _event.data.get("new_state")
+                if self._wall_stop is not None:
+                    self._wall_stop_event(entity, state)
+                    self._wall_stop.changed.set()
                 self._soc_changed(entity, state)
                 if entity == self.bindings.battery:
                     now = self._wall_clock()
@@ -1546,6 +1600,19 @@ class HeaterPowerGuard:
             async_track_time_interval(self.hass, interval_elapsed, timedelta(seconds=CHECK_SECONDS)),
             self.hass.bus.async_listen(EVENT_CALL_SERVICE, service_observed),
         ]
+        if self.bindings.wall_relay:
+            from homeassistant.helpers.event import async_track_state_report_event
+
+            @callback
+            def meter_report(event):
+                if self._wall_stop is not None:
+                    self._wall_stop_event(event.data["entity_id"], event.data["new_state"],
+                                          event.data["last_reported"])
+                    self._wall_stop.changed.set()
+                    self._schedule_check()
+
+            self._unsubscribers.append(async_track_state_report_event(
+                self.hass, self.bindings.heater_power, meter_report))
         self._schedule_check()
 
     def check_activation(self, entity_id, body=None):
@@ -1721,6 +1788,86 @@ class HeaterPowerGuard:
             return value < low_limit
         except (ValueError, TypeError, OverflowError):
             return None
+
+    def _begin_wall_stop(self, deadline):
+        """Only a normal stop of a known heating load can span a meter tick."""
+        if (not self.bindings.wall_relay or not self.live or self.blocked or self._latched
+                or self._shutdown_fault or self._cut_owned or self._identity_mismatch
+                or self._restoring or self._cutting or self.commissioning_busy
+                or self.supervised_recovery_active or self.manual_control or self._compensation_pending):
+            return
+        now = self._off_request_wall
+        mode, attrs, reported = _state_parts(self._state(self.bindings.heater))
+        if (mode != "heat" or attrs.get("hvac_action") != "heating"
+                or attrs.get("restored") or attrs.get("assumed_state")):
+            return
+        try:
+            if not 0 <= now - _timestamp(reported) <= TELEMETRY_MAX_AGE_SECONDS:
+                return
+        except (ValueError, TypeError, OverflowError):
+            return
+        changed = self._switch_changed()
+        if (changed is not None and not _evaluate_wall_power(self._states(), self.bindings, now).issue
+                and self._heater_meter_stopped(after=now - WALL_METER_FOLLOWUP_SECONDS) is False):
+            self._off_confirmed = False
+            self._wall_stop = _WallStop(now, deadline, changed)
+
+    def _wall_stop_event(self, entity, state, report=None):
+        """Retain transient contradictions even if HA coalesces the next check."""
+        stop = self._wall_stop
+        if stop is None or stop.failed:
+            return
+        value, attrs, reported = _state_parts(state)
+        if entity == self.bindings.heater_switch:
+            if (value != "on" or attrs.get("assumed_state") or attrs.get("restored")
+                    or self._switch_changed(state) != stop.relay_changed):
+                stop.failed = True
+            return
+        if entity not in (self.bindings.heater, self.bindings.heater_power):
+            return
+        now = self._wall_clock()
+        try:
+            stamp = _timestamp(report if report is not None else reported)
+            if stamp > now or attrs.get("assumed_state") or attrs.get("restored"):
+                stop.failed = True
+                return
+            if entity == self.bindings.heater:
+                if (stamp > stop.requested and value == "off"
+                        and attrs.get("hvac_action") not in ("heating", "cooling")):
+                    if stop.off_at is None:
+                        stop.off_at = stamp
+                elif stop.off_at is not None:
+                    stop.failed = True
+            elif stamp > stop.requested and stop.off_at is not None:
+                watts = _measurement({entity: state}, entity, {"W": 1, "kW": 1000}, now)
+                stop.meter(stamp, watts < HEATER_OFF_MAX_W, now)
+        except (ValueError, TypeError, OverflowError):
+            stop.failed = True
+
+    def _wall_stop_result(self):
+        """True requires joint proof. None keeps the original bounded stop pending."""
+        stop = self._wall_stop
+        for entity in (self.bindings.heater_switch, self.bindings.heater, self.bindings.heater_power):
+            self._wall_stop_event(entity, self._state(entity))
+        now = self._wall_clock()
+        if (stop.failed or time.monotonic() >= stop.deadline or now < stop.requested
+                or self._latched or self._closing or self._closed or self._persistence_error
+                or self._manual_recovery_required or self._cut_owned or self.manual_control):
+            stop.failed = True
+            return False
+        if stop.off_at is None:
+            return None
+        if stop.high_at is not None:
+            # The sample straddling Off may include pre-command power. The
+            # next distinct high is conclusive. Re-reading a sample or
+            # receiving another Off never buys more time.
+            if not 0 <= now - stop.high_at < WALL_METER_FOLLOWUP_SECONDS:
+                stop.failed = True
+                return False
+        if (stop.low_at is not None and stop.low_at > stop.off_at
+                and self._heater_off(fresh=True) and self._heater_meter_stopped(after=stop.off_at) is True):
+            return True
+        return None
 
     def _passive_off_evidence(self):
         """Joint fresh Off/low-current evidence without a fabricated command."""
@@ -3039,7 +3186,9 @@ class HeaterPowerGuard:
         if (self._wall_observed_off_wall is not None and not self.shutdown_confirmed
                 and self._shutdown_confirmation in {"state_only", "aggregate_corroborated"}):
             self._shutdown_confirmation = "unconfirmed"
-        if self._heater_off(fresh=True) and self._heater_meter_stopped() is False:
+        if (self._heater_off(fresh=True) and self._heater_meter_stopped() is False
+                and not (self.bindings.wall_relay and self.power_cut_confirmed)
+                and (self._wall_stop is None or self._wall_stop_result() is False)):
             self._shutdown_contradicted = True
             self._off_confirmed = False
             self._shutdown_confirmation = "unconfirmed"
@@ -3205,7 +3354,9 @@ class HeaterPowerGuard:
                 self._reason = "Retained heater cutoff requires explicit recovery acknowledgement"
                 self._publish()
                 return
-            self._reason = ("Heater relay isolated; waiting for stable safe load and recovery cooldown"
+            self._reason = ("Heater shutdown unverified. Check local isolation and leave the relay Off."
+                            if self.bindings.wall_relay and self._shutdown_contradicted else
+                            "Heater relay isolated; waiting for stable safe load and recovery cooldown"
                             if isolated is not None else
                             "Heater held off until dedicated relay and low load are stable for 60 seconds"
                             if self.bindings.wall_relay else
@@ -3420,6 +3571,12 @@ class HeaterPowerGuard:
 
     async def _off_ack(self, seconds, *, require_meter=False):
         """Bound native Off; restoration can also require post-request watts."""
+        try:
+            return await self._wait_for_off(seconds, require_meter=require_meter)
+        finally:
+            self._wall_stop = None
+
+    async def _wait_for_off(self, seconds, *, require_meter):
         contradictory = False
         self._shutdown_contradicted = False
         self._manual_off_wall = None
@@ -3440,18 +3597,19 @@ class HeaterPowerGuard:
         self._shutdown_confirmation = "unconfirmed"
         self._off_request_wall = self._wall_clock()
         watch = self._supervised_restore
+        deadline = time.monotonic() + seconds
         def dispatched():
             # A sample arriving while the service task was only queued cannot
             # confirm an Off command which has not actually been dispatched.
             self._off_request_wall = self._wall_clock()
             if watch is not None:
                 watch["off_clock"] = self._clock()
+            elif require_meter:
+                self._begin_wall_stop(deadline)
         task = self._service("climate", "set_hvac_mode", self.bindings.heater, hvac_mode="off",
             _before_dispatch=dispatched if watch is not None or _uses_dedicated_meter(self.bindings) else None)
         if watch is not None:
             watch["off_task"] = task
-        deadline = time.monotonic() + seconds
-        if watch is not None:
             watch["off_ack_deadline"] = deadline
         while not self._closed and time.monotonic() < deadline:
             if not self._supervised_restore_check():
@@ -3463,7 +3621,17 @@ class HeaterPowerGuard:
                         else self._external_power().issue)):
                 task.cancel()
                 return False
-            if self._heater_off(fresh=True) and (watch is None or watch.get("off_clock") is not None):
+            if self._wall_stop is not None:
+                result = self._wall_stop_result()
+                if result is False:
+                    self._shutdown_contradicted = self._wall_stop.high_at is not None
+                    return False
+                if result is True:
+                    self._off_confirmed = True
+                    self.shutdown_observations.native_ack(self)
+                    self._shutdown_confirmation = "state_only"
+                    return True
+            elif self._heater_off(fresh=True) and (watch is None or watch.get("off_clock") is not None):
                 meter_stop = self._heater_meter_stopped()
                 if meter_stop is not None:
                     contradictory = not meter_stop
@@ -3483,9 +3651,21 @@ class HeaterPowerGuard:
                     return True
             if task.done() and (task.cancelled() or task.exception()):
                 break
-            await asyncio.sleep(min(.1, seconds / 5))
+            pause = min(.1, seconds / 5)
+            if self._wall_stop is None:
+                await asyncio.sleep(pause)
+            else:
+                self._wall_stop.changed.clear()
+                try:
+                    async with asyncio.timeout(min(pause, self._wall_stop.deadline - time.monotonic())):
+                        await self._wall_stop.changed.wait()
+                except TimeoutError:
+                    pass
         if not task.done():
             task.cancel()  # Do not await cancellation: integrations can ignore it.
+        if self._wall_stop is not None:
+            self._shutdown_contradicted = self._wall_stop.high_at is not None
+            return False
         # Inconclusive aggregate evidence is not evidence of continued heating.
         # A fresh native Off acknowledgement remains state-only confirmation.
         if (self._supervised_restore_check() and self._heater_off(fresh=True) and not contradictory

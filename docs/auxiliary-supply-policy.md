@@ -48,16 +48,24 @@ Native target readback and HA report timestamps remain integration-reported evid
 
 [Native auxiliary diagnostics](auxiliary-diagnostics.md) provide direct Recorder/Prometheus values for authorization, command lifetimes and accepted stop evidence without helpers.
 
-The existing **five-second native-Off deadline** and state-only confirmation behavior remain. There is no new five-second requirement to receive both native Off and low watts. Dedicated low load means below **100 W**, or below **1 A** when an explicitly bound current meter is used. These are evidence thresholds, not a watt-to-amp conversion or manufacturer rating.
+The native Off deadline is **five seconds**. The wall-relay profile requires
+both fresh Off and low dedicated watts inside that same budget. Other profiles
+retain their own state-only and electrical confirmation rules. Dedicated low
+load means below **100 W**, or below **1 A** for an explicitly bound current meter.
 
 Diagnostics distinguish:
 
 - **corroborated_off:** native Off with qualifying low dedicated load, or verified isolation without contradictory load evidence.
 - **reported_off_unverified:** native Off but no qualifying electrical evidence.
+- **awaiting_meter_followup** means one wall-meter reading could overlap the stop. Heat and circulation remain inhibited.
 - **contradictory:** accepted dedicated-load evidence contradicts the requested stop.
 - **not_observed:** the required Off evidence has not been observed.
 
-The existing contradiction rule accepts one qualifying high report; no new sustained-high delay is implied. A HA report after a command does not necessarily date physical acquisition. The supervised acceptance protocol measures this distinction before proposing a deadline or filtering change. Missing data is unknown, not a fabricated zero or proof of continued heating. Aggregate stop corroboration remains separate from removed operating watt ceilings.
+An HA timestamp tells us when a reading arrived. Its acquisition or averaging
+interval may include heating before the command. The [wall-relay follow-up
+rule](heater-emergency-cutoff.md#one-wall-meter-report-near-off) covers only
+that transition. A later contradiction after a confirmed stop still triggers
+the cutoff immediately. Missing data remains unknown.
 
 ### Meter silence during dedicated isolation
 

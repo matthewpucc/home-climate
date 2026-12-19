@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.54
+
+- During an ordinary wall-relay shutdown, allow one watt reading near thermostat Off to overlap the previous heating interval. Keep new activation blocked and wait up to three seconds for a fresh reading below 100 W, within the existing five-second stop deadline. A second high report triggers the cutoff immediately.
+- Clarify that a wall-relay shutdown fault requires supervised manual recovery. Expect meter silence after verified isolation and keep the lockout in place. Installation does not restore power or clear a fault.
+
 ## 0.9.53
 
 - Keep routine controller and watchdog retries from cutting power during a supervised wall-relay cold start. Explicit stops, active heater modes, high draw, changing ownership and the three-minute deadline still interrupt recovery. A second physical toggle cannot reuse a failed attempt.
