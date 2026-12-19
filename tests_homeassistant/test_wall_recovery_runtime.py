@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 import time
 import unittest
+from unittest.mock import patch
 
 from custom_components.house_climate.controller.executor import Executor
 from custom_components.house_climate.controller.ha import HAActivationDeferred, HAError
@@ -206,19 +207,49 @@ class WallRecoveryRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(B.heater, self.controls._uncertain_device_jobs)
 
     async def test_new_command_generation_during_reconciliation_rolls_back(self):
+        await self.check_generation_rollback(monitor_first=False)
+
+    async def test_monitor_detects_new_command_generation_before_rollback(self):
+        await self.check_generation_rollback(monitor_first=True)
+
+    async def check_generation_rollback(self, *, monitor_first):
         await self.prepare()
         await self.arm()
         await self.relay(2)
         await self.evidence(3)
+        self.assertEqual(self.status, "ready")
+        # The monitor and acknowledgement both check the same generation.
+        # Choose which sees the change first, independently of disk latency.
+        monitor = self.guard._supervised_recovery_task
+        paused, resume = asyncio.Event(), asyncio.Event()
+        sleep = asyncio.sleep
+
+        async def gate_monitor(delay, result=None):
+            if asyncio.current_task() is monitor and not paused.is_set():
+                paused.set()
+                await resume.wait()
+                return result
+            return await sleep(delay, result)
+
         save = self.controls.store.async_save
+
         async def change(data):
             await save(data)
             if "uncertain_devices" not in data:
                 self.controls.auxiliary_generation += 1
+                if monitor_first:
+                    resume.set()
+                    await asyncio.wait_for(asyncio.shield(monitor), 3)
+
         self.controls.store.async_save = change
-        with self.assertRaises(RuntimeError):
-            await self.guard.async_acknowledge_emergency()
-        await self.assert_failed("reconciliation_failed")
+        with patch.object(asyncio, "sleep", gate_monitor):
+            try:
+                await asyncio.wait_for(paused.wait(), 3)
+                with self.assertRaisesRegex(RuntimeError, "Auxiliary work changed during recovery"):
+                    await self.guard.async_acknowledge_emergency()
+            finally:
+                resume.set()
+        await self.assert_failed("controller_work_changed" if monitor_first else "reconciliation_failed")
         self.assertIn(B.heater, (await self.controls.store.async_load())["uncertain_devices"])
         self.assertIn(B.heater, self.controls._uncertain_device_jobs)
 
