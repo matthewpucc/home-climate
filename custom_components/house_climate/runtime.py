@@ -23,7 +23,7 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from .handoff import notification_disposition
 from .const import SIGNAL_STATUS
 from .controller.__main__ import run_loop
-from .controller.ha import HAActivationDeferred, HAError, HAStopping
+from .controller.ha import HAActivationDeferred, HAError, HARecoveryOffVerified, HAStopping
 from .controller.head_fan_investigation import fan_evidence
 from .controller.config import Settings
 from .controller.auxiliary_target import AuxiliaryTarget, trusted_auxiliary_state
@@ -562,6 +562,17 @@ class NativeAPI:
         operation = ServiceOperation(body.get("entity_id"), activation, controls=controls)
         if (controls and body.get("entity_id") == controls.config.heater_entity
                 and domain == "climate" and service == "set_hvac_mode" and body.get("hvac_mode") == "off"):
+            # On HA's loop, before registering any job or minting a receipt.
+            # Explicit stops, shutdown and repair still dispatch normally.
+            if (mode_recovery_reason == "worker_reconciliation" and not self.stop_event.is_set()
+                    and getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True
+                    and controls.enabled and controls.wall_recovery_idle()
+                    and generation == controls.command_generation(operation.entity)):
+                if (not self.service_jobs({operation.entity})
+                        and self.power_guard.wall_recovery_handles_off is True):
+                    raise HAActivationDeferred("Wall guard is supervising heater isolation or startup")
+                if getattr(self.power_guard, "wall_recovery_verified_off", False) is True:
+                    raise HARecoveryOffVerified("Supervised wall recovery verified heater Off")
             if any(existing.entity == operation.entity and existing.queued_off_started is not None
                    and (not existing.started or existing.late_queued_off) and not job.done()
                    for job, existing in self._service_jobs.items()):
@@ -1253,6 +1264,9 @@ class ControllerRuntime:
             return None
         heater = self.config.heater_entity
         devices = {heater}
+        if (getattr(self.power_guard, "dedicated_wall_shutdown_enabled", False) is True
+                and not controls.wall_recovery_idle()):
+            return None
         if self.api.service_jobs(devices) or controls.stop_jobs(devices):
             return None
         return (bool(self.api.uncertain_service_jobs(devices)),

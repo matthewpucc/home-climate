@@ -209,6 +209,7 @@ class TrialTests(ShadowFixture):
         guard._manual_recovery_wall = guard._cut_request_wall = self.wall - 1
         guard._tripped_at, guard._trip_wall = -600, self.wall - 600
         guard._store = Mock(async_save=AsyncMock())
+        guard._store.async_load = AsyncMock(side_effect=lambda: guard._store.async_save.await_args.args[0])
         self.enterContext(patch("custom_components.house_climate.power_guard.OFF_ACK_SECONDS", .03))
         guard.wall_controller_snapshot = lambda: (False, 0, 0)
         guard.async_start()

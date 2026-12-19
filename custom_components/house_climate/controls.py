@@ -957,6 +957,18 @@ class NativeControls:
                 state.attributes.get("temperature"), state.last_reported,
                 state.last_updated, state.last_changed)
 
+    def wall_recovery_idle(self):
+        """A stopped controller or a healthy lease with no change of owner."""
+        return (self.live and self.active and not self.recovering and not self._closing
+                and not self._claiming and not self.takeover_pending
+                and not self._retirement_review_required and not self._handoff_in_progress()
+                and not self._handoff_jobs and not self.auxiliary_manual and not self._manual_transition
+                and not self.auxiliary_inflight and not self._resume_requested
+                and ((not self.enabled and not self.owned)
+                     or (self.enabled and bool(self.owned)
+                         and 0 <= time.monotonic() - self.heartbeat_monotonic
+                         <= self.config.heartbeat_timeout_seconds)))
+
     def _guarded_recovery_watchdog(self, *, preparing_only=False):
         """Coordinate only routine owned watchdog work, never shutdown proof."""
         heater, guard = self.config.heater_entity, self.power_guard
@@ -965,13 +977,18 @@ class NativeControls:
                 or self.takeover_pending or self._handoff_in_progress() or self._handoff_jobs
                 or self.auxiliary_manual or heater not in self.owned
                 or heater in self.pending_auxiliaries or self.auxiliary_inflight
-                or heater in self._uncertain_device_jobs
-                or self.pending_device_jobs({heater})
                 or not 0 <= time.monotonic() - self.heartbeat_monotonic
                     <= self.config.heartbeat_timeout_seconds):
             return False
-        return (getattr(guard, "wall_recovery_handles_off", False) is True
-                or getattr(guard, "recovery_isolation_confirmed", False) is True
+        # pending_device_jobs includes saved uncertainty. The wall guard
+        # separately fences live jobs and the exact revision it armed with.
+        pending = self.pending_device_jobs({heater})
+        if (getattr(guard, "wall_recovery_handles_off", False) is True
+                and not self.stop_jobs({heater}) and (not pending or pending == [heater])):
+            return True
+        if heater in self._uncertain_device_jobs or pending:
+            return False
+        return (getattr(guard, "recovery_isolation_confirmed", False) is True
                 or (not preparing_only
                     and getattr(guard, "recovery_native_off_managed", False) is True))
 
@@ -1553,6 +1570,15 @@ class NativeControls:
                     self._publish()
                 self._auxiliary_off_error = None
             attempted = set()
+            # A durable manual recovery supersedes the pre-cutoff heat risk.
+            # It never supplies a command receipt or a heating authorization.
+            if ((self._auxiliary_heat_possible or self.auxiliary_heartbeat_blocked)
+                    and getattr(self.power_guard, "wall_recovery_verified_off", False) is True
+                    and not self.auxiliary_inflight and not self.pending_device_jobs({self.config.heater_entity})
+                    and self.config.heater_entity not in self._uncertain_device_jobs):
+                self.auxiliary_authorized_at = self.auxiliary_authorized_wall = 0.0
+                self._reset_auxiliary_heartbeat()
+                self._publish()
             if self._retirement_review_required:
                 # Retirement only removes an obsolete binding. Do not let the
                 # surviving saved plan become new positive authority on this
@@ -1644,7 +1670,9 @@ class NativeControls:
                         await self._off(entity)
                 async with self._lock:
                     pending = tuple(entity for entity in self.pending_auxiliaries
-                        if (self.stop_jobs({entity}) or self.pending_device_jobs({entity})
+                        if ((entity == self.config.heater_entity and
+                             getattr(self.power_guard, "wall_recovery_manages_retries", False) is True)
+                            or self.stop_jobs({entity}) or self.pending_device_jobs({entity})
                             or entity in self._uncertain_device_jobs or not self._is_off(entity)
                             or (entity == self.config.heater_entity
                                 and (self.auxiliary_inflight or ((self._auxiliary_heat_possible

@@ -214,6 +214,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.use_source_clock()
         self.guard.recovery_controller_off = Mock(return_value=True)
         self.guard._store = Mock(async_save=AsyncMock())
+        self.guard._store.async_load = AsyncMock(side_effect=lambda: self.guard._store.async_save.await_args.args[0])
         self.guard._manual_recovery_required = self.guard._identity_mismatch = True
         self.guard._latched = self.guard._shutdown_fault = True
         self.guard._manual_recovery_wall = self.origin
@@ -322,6 +323,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         runtime.power_guard = self.guard
         runtime.controls = SimpleNamespace(active=True, _closing=False, _claiming=False,
                                            auxiliary_inflight=0, stop_jobs=lambda _: (),
+                                           wall_recovery_idle=lambda: True,
                                            _auxiliary_uncertainty_revision=0,
                                            command_generation=lambda _: 0)
         runtime.async_setup_controls = AsyncMock()
@@ -405,6 +407,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         self.use_source_clock()
         self.guard.recovery_controller_off = lambda: True
         self.guard._store = Mock(async_save=AsyncMock())
+        self.guard._store.async_load = AsyncMock(side_effect=lambda: self.guard._store.async_save.await_args.args[0])
         self.guard._manual_recovery_required = self.guard._identity_mismatch = True
         self.guard._latched = self.guard._shutdown_fault = True
         self.guard._manual_recovery_wall = self.origin
@@ -470,7 +473,7 @@ class NativePowerGuardTests(unittest.IsolatedAsyncioTestCase):
         await self.report(3, {meter: ("300", {"unit_of_measurement": "W"})}, only=(meter,))
         await asyncio.sleep(.15)
         self.assertEqual(self.guard.diagnostics["supervised_recovery"]["status"], "failed")
-        self.assertIn("load above", self.guard.diagnostics["supervised_recovery"]["reason"])
+        self.assertEqual(self.guard.diagnostics["supervised_recovery"]["failure_code"], "high_load")
         self.assertEqual(self.hass.states.get(B.heater_switch).state, "off")
         self.assertTrue(self.guard.diagnostics["manual_recovery_required"])
 
