@@ -109,6 +109,34 @@ Off request made during restoration. A stale zero is never electrical proof.
 Switch-only wiring still requires manual verification instead of automatic
 outlet restoration.
 
+### One wall-meter report near Off
+
+For an ordinary wall-relay stop, the guard can wait for one more meter
+report if the first high reading may include pre-stop heating. At dispatch,
+the relay must be On, the thermostat must report active heating, and a
+trusted reading from the preceding three seconds must show at least 100 W.
+The guard must be healthy and available for automated control.
+
+1. Require a fresh thermostat Off report. Mode Off with action still heating
+   is incomplete. The first qualifying Off fixes the timing reference.
+2. A single post-command high report within 1.25 seconds of that reference
+   can overlap the stop. This covers a roughly one-second report interval
+   plus 250 ms of jitter. The guard shows `awaiting_meter_followup` and
+   blocks new activation. Rechecking a cached sample consumes no report.
+3. Require a trusted reading below 100 W after both Off and the high report.
+   Allow at most **three seconds from the high report**, capped by the
+   **original five-second deadline**. Neither clock restarts. A second
+   high report, even at exactly the same wattage, triggers cutoff immediately.
+   Invalid feedback, loss of Off, a relay transition or expiry also fails
+   verification. A high reading after a confirmed stop still triggers cutoff.
+
+This rule never applies during recovery or commissioning. Once physical relay
+Off is verified, the meter can go silent. The guard does not require a new
+zero, infer zero from silence, or resume automation on a timer after a
+shutdown fault. Leave power Off until supervised recovery. After manual
+restoration and verified acknowledgement, the 60-second stability wait and
+any remaining trip cooldown apply.
+
 ### Recovery while the dedicated relay is isolated
 
 From 0.8.8, an observed, guard-owned relay cutoff is separate from energized
