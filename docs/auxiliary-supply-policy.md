@@ -96,9 +96,8 @@ See [release acceptance](release-baseline-acceptance.md) and the separately arme
 
 ### Parking auxiliary equipment
 
-With the dedicated heater outlet already Off, add two top-level fields to the
-private Home Climate bindings and reload the integration through its managed
-lifecycle:
+Add two top-level fields to the private Home Climate bindings and reload the
+integration through its managed lifecycle:
 
 ```json
 {
@@ -112,9 +111,16 @@ registered fan sibling, not a room purifier or the outlet. It supplies
 physical-device separation evidence when the heater's climate entity is missing;
 it is never commanded. A known shared device is still rejected. No automatic
 heater heat, heater fan-only, or positive relay recovery is permitted while parked.
-Shutdown reconciliation and the load and power interlocks remain in place.
-Remove the maintenance setting only once the genuine heater is reachable and
-normal power-guard recovery prerequisites can be satisfied.
+The auxiliary power guard, including its recovery latch, is inactive while
+parked. Outstanding auxiliary faults and shutdown records are kept, not
+acknowledged or treated as proof of Off. They do not gate the heat pumps'
+own startup, operation, or handoff checks. Home Climate does not send a
+final Off, restore power, or respond to manual use of the heater. The flag
+does not turn anything on or change the equipment's built-in protections.
+Wait for the reload to finish: a command already dispatched before the
+handoff cannot be recalled. Remove any separately installed legacy watchdog
+before using the native integration.
+Re-enable only when ready to complete normal auxiliary power-guard recovery.
 
 ### Optional dedicated-meter supply profile
 

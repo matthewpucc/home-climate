@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import logging
 import math
@@ -188,6 +189,12 @@ class NativeControls:
                 self.owned = tuple(entity for entity in self.owned if entity != manual)
             self.pending_fans = tuple(entity for entity in dict.fromkeys(pending)
                                       if entity not in self.owned)
+            # Keep past auxiliary cleanup durable, but never let it own the
+            # heat-pump lease or require telemetry from parked equipment.
+            heater = self.config.heater_entity
+            if self._parked_auxiliary(heater) and heater in self.owned:
+                self.owned = tuple(entity for entity in self.owned if entity != heater)
+                self.pending_auxiliaries = tuple(dict.fromkeys((*self.pending_auxiliaries, heater)))
             self.recovering = bool(self.owned)
             for entity in self.owned:
                 if entity.startswith("climate.") and entity != self.config.heater_entity:
@@ -247,6 +254,7 @@ class NativeControls:
                     *(entity for room in self.config.zones.values() for probe in room.probes
                       for entity in (probe.entity_id, getattr(probe, "observation_time_entity", None),
                                      getattr(probe, "require_active_entity", None)) if entity)}
+        entities = {entity for entity in entities if not self._parked_auxiliary(entity)}
         self._unsubscribers = [
             async_track_time_interval(self.hass, self._schedule_check, timedelta(seconds=15)),
             async_track_state_change_event(self.hass, entities, self._schedule_check),
@@ -487,6 +495,23 @@ class NativeControls:
             ("input_datetime", "set_datetime", self.config.entity("auxiliary_authorization", "input_datetime")),
             ("input_text", "set_value", self.config.entity("status", "input_text")),
         }
+
+    def _parked_auxiliary(self, entity):
+        return bool(entity and self.config.auxiliary_disabled and entity == self.config.heater_entity)
+
+    @callback
+    def park_auxiliary(self):
+        """Fence new auxiliary work before the normal config-entry drain."""
+        heater = self.config.heater_entity
+        self.config = replace(self.config, auxiliary_disabled=True)
+        self.auxiliary_generation += 1
+        self.auxiliary_stop_revision += 1
+        if heater and heater in self.owned:
+            self.owned = tuple(entity for entity in self.owned if entity != heater)
+            self.pending_auxiliaries = tuple(dict.fromkeys((*self.pending_auxiliaries, heater)))
+            self.recovering = bool(self.owned) and self.recovering
+        self._intent_dirty = True
+        self._publish()
 
     def _comfort_jobs_pending(self):
         devices = set(self.config.climate_entities) | set(self.config.fans.values()) | set(self.owned)
@@ -768,7 +793,7 @@ class NativeControls:
     def confirm_auxiliary_authorization(self, mode="heat", stop_limit_f=None, context=None, stop_revision=None):
         """Renew after current auxiliary supervision, never from a general pulse."""
         heater = self.config.heater_entity
-        if (not heater or self.auxiliary_manual or self._manual_transition
+        if (not heater or self._parked_auxiliary(heater) or self.auxiliary_manual or self._manual_transition
                 or not self.active or not self.live or not self.enabled or self.recovering
                 or self._closing or heater not in self.owned):
             raise HAActivationDeferred("Auxiliary automation does not currently own this heater")
@@ -887,6 +912,7 @@ class NativeControls:
                                                  *self.config.fans.values()]
                                                 if entity not in self.pending_auxiliaries
                                                 and entity not in self.manual_head_entities
+                                                and not self._parked_auxiliary(entity)
                                                 and not (self.auxiliary_manual and entity == self.config.heater_entity))
                                 pending = tuple(entity for entity in self.pending_fans
                                                 if entity not in devices)
@@ -1283,6 +1309,8 @@ class NativeControls:
         self.check_manual_head_interlock(entity, data)
         if generation is not None and generation != self.command_generation(entity):
             raise HAActivationDeferred("Command belongs to an earlier controller lease")
+        if self._parked_auxiliary(entity):
+            raise HAActivationDeferred("Auxiliary disabled")
         if entity == self.config.heater_entity and (self.auxiliary_manual or self._manual_transition):
             raise HAActivationDeferred("Auxiliary heater is under explicit manual control")
         if (not self.active or not self.live or not self.enabled or self.recovering or self.takeover_pending
@@ -1352,6 +1380,8 @@ class NativeControls:
             raise HAActivationDeferred("Manual heat-pump feedback blocks shared activation")
 
     def check_stop(self, entity):
+        if self._parked_auxiliary(entity):
+            raise HAActivationDeferred("Auxiliary disabled")
         if entity in self.manual_head_entities:
             raise HAActivationDeferred("Stop belongs to a manually controlled heat pump")
         if entity == self.config.heater_entity and (self.auxiliary_manual or self._manual_transition):
@@ -1383,7 +1413,9 @@ class NativeControls:
         async with self._lock:
             heater = self.config.heater_entity
             other = tuple(entity for entity in self.owned if entity != heater)
-            auxiliary_safe = (not (self._auxiliary_heat_possible or self.auxiliary_heartbeat_blocked)
+            # A parked auxiliary is outside this lease, not proven Off.
+            auxiliary_safe = (self._parked_auxiliary(heater)
+                              or not (self._auxiliary_heat_possible or self.auxiliary_heartbeat_blocked)
                               or self._ack_auxiliary_heartbeat_off())
             # Preserve the unresolved heater obligation in a separate durable
             # bucket. It cannot hold unrelated heads/fans in global recovery.
@@ -1402,8 +1434,6 @@ class NativeControls:
                 self._publish()
                 return
             critical = tuple(entity for entity in self.owned if entity.startswith("climate."))
-            auxiliary_safe = (not (self._auxiliary_heat_possible or self.auxiliary_heartbeat_blocked)
-                              or self._ack_auxiliary_heartbeat_off())
             if (self.owned and not self.inflight and not self.service_inflight
                     and not self.auxiliary_inflight and auxiliary_safe
                     and all(self._is_off(entity) for entity in critical)):
@@ -1447,6 +1477,8 @@ class NativeControls:
         self._task = self.hass.async_create_task(self.async_check(), "Home Climate watchdog")
 
     async def _off(self, entity):
+        if self._parked_auxiliary(entity):
+            return False
         # Watchdog stops have the same actual handler lifetime as worker stops.
         # A reported Off before the handler returns cannot release ownership.
         generation = self.command_generation(entity)
@@ -1560,10 +1592,11 @@ class NativeControls:
                 except Exception as exc:
                     self.problem = f"Could not save controller shutdown: {exc}"
                     self._log_shutdown_save_error(self.problem)
-            heater = self.hass.states.get(self.config.heater_entity) if self.config.heater_entity else None
+            heater_entity = self.config.heater_entity
+            heater = self.hass.states.get(heater_entity) if heater_entity and not self._parked_auxiliary(heater_entity) else None
             safely_idle = bool(heater and heater.state in ("off", "fan_only")
                                and heater.attributes.get("hvac_action") != "heating")
-            if self._auxiliary_off_error and (self._is_off(self.config.heater_entity)
+            if not self.config.auxiliary_disabled and self._auxiliary_off_error and (self._is_off(self.config.heater_entity)
                                               or (not self.recovering and safely_idle)):
                 if self.problem == self._auxiliary_off_error:
                     self.problem = None
@@ -1660,6 +1693,8 @@ class NativeControls:
                         await self._off(self.config.heater_entity)
             if self.pending_auxiliaries and self.live:
                 for entity in self.pending_auxiliaries:
+                    if self._parked_auxiliary(entity):
+                        continue
                     if (entity == self.config.heater_entity and
                             getattr(self.power_guard, "wall_recovery_handles_off", False) is True):
                         continue
@@ -1670,7 +1705,7 @@ class NativeControls:
                         await self._off(entity)
                 async with self._lock:
                     pending = tuple(entity for entity in self.pending_auxiliaries
-                        if ((entity == self.config.heater_entity and
+                        if (self._parked_auxiliary(entity) or (entity == self.config.heater_entity and
                              getattr(self.power_guard, "wall_recovery_manages_retries", False) is True)
                             or self.stop_jobs({entity}) or self.pending_device_jobs({entity})
                             or entity in self._uncertain_device_jobs or not self._is_off(entity)
@@ -1786,7 +1821,8 @@ class NativeControls:
                 await asyncio.shield(self._task)
             # The check lock also waits for a claim already saving ownership.
             await self.async_check()
-            if self.owned or self.pending_auxiliaries or self.inflight or self.service_inflight:
+            if (self.owned or self.inflight or self.service_inflight
+                    or any(not self._parked_auxiliary(entity) for entity in self.pending_auxiliaries)):
                 # Keep subscriptions alive for unresolved critical ownership.
                 return False
             # Fan-only cleanup survives in storage and resumes on next load.

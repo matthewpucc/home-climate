@@ -29,7 +29,7 @@ def preflight(config: Config, states: dict, executor: Executor):
     for entity in (config.entity("heartbeat", "input_datetime"), config.entity("heater_owned")):
         if states.get(entity, {}).get("state") in (None, "unknown", "unavailable"):
             raise ControlFault(f"Missing/unavailable helper: {entity}")
-    if config.heater_entity:
+    if config.heater_entity and not config.auxiliary_disabled:
         watchdog = config.entity("auxiliary_watchdog", "automation")
         probe_safe = config.entity("auxiliary_probe_safe", "binary_sensor")
         if states.get(watchdog, {}).get("state") != "on":
@@ -37,11 +37,14 @@ def preflight(config: Config, states: dict, executor: Executor):
         signature = states.get(probe_safe, {}).get("attributes", {}).get("configuration_signature")
         if signature != watchdog_signature(config):
             raise ControlFault("HA watchdog mapping differs from this config; regenerate and reload the HA package")
-    if config.heater_entity and executor.ready(states.get(config.heater_entity, {})):
+    if config.heater_entity and not config.auxiliary_disabled and executor.ready(states.get(config.heater_entity, {})):
         executor.target(config.heater_entity, config.heater_high_setpoint_f, states, heater=True)
 
 
 def authorize_auxiliary_plan(ha, config, plan, states, now):
+    if config.auxiliary_disabled:
+        plan.heater_on = plan.auxiliary_fan_only = False
+        return
     heater = states.get(config.heater_entity, {})
     if soc_grace_observed(heater) or plan.auxiliary_policy.get("soc_grace_retaining") is True:
         # Treat even stale/disagreeing inputs as reduction-only. The existing
@@ -64,7 +67,7 @@ def stop_context(config, reason, cause, forced=False):
     return {
         "reason": reason, "stop_cause": cause, "forced_stop": forced,
         "stop_scope": "all_configured_devices",
-        "stop_entities": [*([config.heater_entity] if config.heater_entity else []),
+        "stop_entities": [*([config.heater_entity] if config.heater_entity and not config.auxiliary_disabled else []),
                           *config.heads.values(), *config.fans.values()],
     }
 
@@ -89,7 +92,8 @@ def release(ha, executor, event_callback=None, *, reason="Controller shutdown",
     failures = executor.shutdown(reason=reason)
     # Leave ownership armed if the off command was not acknowledged. HA keeps retrying.
     try:
-        if not executor.config.heater_entity or ha.states().get(executor.config.heater_entity, {}).get("state") == "off":
+        if (executor.config.auxiliary_disabled or not executor.config.heater_entity
+                or ha.states().get(executor.config.heater_entity, {}).get("state") == "off"):
             ha.service("input_boolean", "turn_off", entity_id=executor.config.entity("heater_owned"))
     except Exception:
         failures.append("heater ownership release")

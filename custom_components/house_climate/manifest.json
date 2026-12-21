@@ -1,7 +1,7 @@
 {
   "domain": "house_climate",
   "name": "Home Climate",
-  "version": "0.9.54",
+  "version": "0.9.55",
   "codeowners": [
     "@matthewpucc"
   ],

@@ -221,10 +221,26 @@ async def async_setup_entry(hass, entry):
     return True
 
 
+async def _park_before_reload(hass, entry, runtime):
+    """Apply a validated manual handoff before the old runtime can send Off."""
+    if not isinstance(runtime, ControllerRuntime) or runtime.config.auxiliary_disabled:
+        return
+    values = {**entry.data, **entry.options}
+    try:
+        next_config = await hass.async_add_executor_job(
+            entry_configuration, hass.config.config_dir, values)
+    except (OSError, ValueError, KeyError, TypeError):
+        # No validated handoff request; preserve the old runtime's shutdown rules.
+        return
+    if next_config.auxiliary_disabled:
+        runtime.park_auxiliary()
+
+
 async def async_unload_entry(hass, entry):
     runtime = entry.runtime_data
 
     async def unload(caller):
+        await _park_before_reload(hass, entry, runtime)
         while not await runtime.async_stop(wait_for_ack=True, _unload_caller=caller):
             remaining = runtime._unload_deadline - hass.loop.time()
             if remaining <= 0:
@@ -264,6 +280,7 @@ async def async_update_options(hass, entry):
     if runtime is None:
         hass.config_entries.async_schedule_reload(entry.entry_id)
         return
+    await _park_before_reload(hass, entry, runtime)
     runtime.async_schedule_options_reload(entry.entry_id)
 
 

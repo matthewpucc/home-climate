@@ -632,9 +632,10 @@ class Policy:
 
         # Auxiliary capabilities do not remove this room's heat-pump demand.
         auxiliary = rooms.get(self.config.auxiliary_room)
-        heater_available = bool(self.config.heater_entity) and states.get(
+        heater_available = not self.config.auxiliary_disabled and bool(self.config.heater_entity) and states.get(
             self.config.heater_entity, {}).get("state") not in (None, "unknown", "unavailable")
-        heater_modes = states.get(self.config.heater_entity, {}).get("attributes", {}).get("hvac_modes") or []
+        heater_modes = (states.get(self.config.heater_entity, {}).get("attributes", {}).get("hvac_modes") or []
+                        if heater_available else [])
         heater_can_heat = heater_available and (not heater_modes or {"off", "heat"} <= set(heater_modes))
         if auxiliary and heater_available and not heater_can_heat and demands[self.config.auxiliary_room]["heat"]["active"]:
             plan.warnings.append(
