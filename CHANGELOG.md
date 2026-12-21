@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.55
+
+- Treat disabled auxiliary heat as a manual handoff: Home Climate stops monitoring or operating the heater and its power supply, without sending a final Off or restoring power. Saved incidents remain dormant until auxiliary automation is re-enabled. Independent heat-pump startup and handoff no longer wait for parked heater feedback.
+
 ## 0.9.54
 
 - During an ordinary wall-relay shutdown, allow one watt reading near thermostat Off to overlap the previous heating interval. Keep new activation blocked and wait up to three seconds for a fresh reading below 100 W, within the existing five-second stop deadline. A second high report triggers the cutoff immediately.

@@ -1,6 +1,7 @@
 """Exercise safe reloads through Home Assistant's actual config-entry lifecycle."""
 import asyncio
 from contextlib import contextmanager
+from dataclasses import replace
 import logging
 from types import MappingProxyType, SimpleNamespace
 import unittest
@@ -88,6 +89,43 @@ class ReloadShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(head, "off", {
             **old.attributes, "hvac_action": "idle",
         })
+
+    async def test_parking_active_auxiliary_reloads_without_switching_it_off(self):
+        from custom_components.house_climate.controller.bindings import example_bindings
+        from custom_components.house_climate.power_guard import HeaterPowerGuard
+
+        runtime, _ = await self.runtime(entry_id="aux_manual_handoff")
+        await self.claim(runtime)
+        await self.settle_watchdog(runtime.controls)
+        heater = runtime.config.heater_entity
+        bindings = replace(example_bindings().power, heater=heater)
+        self.hass.states.async_set(bindings.heater_switch, "on")
+        heater_state = self.hass.states.get(heater)
+        self.hass.states.async_set(heater, "heat", {
+            **heater_state.attributes, "hvac_action": "heating",
+        })
+        guard = HeaterPowerGuard(self.hass, bindings, live=True, entry_id="aux_manual_handoff",
+                                 notify=runtime._async_power_guard_changed)
+        runtime.power_guard = runtime.api.power_guard = runtime.controls.power_guard = guard
+        await guard.async_load()
+        guard._latched = guard._cut_owned = guard._manual_recovery_required = True
+        guard.async_start()
+
+        with self.entry_lifecycle(runtime) as (entry, _manager, setup):
+            parked = replace(runtime.config, auxiliary_disabled=True)
+            with patch.object(integration, "entry_configuration", return_value=parked):
+                await integration.async_update_options(self.hass, entry)
+                await asyncio.wait_for(runtime._options_reload_task, 2)
+            setup.assert_awaited_once()
+        self.assertTrue(runtime.config.auxiliary_disabled)
+        self.assertNotIn(heater, runtime.api.entity_ids)
+        self.assertEqual(self.hass.states.get(heater).state, "heat")
+        self.assertEqual(self.hass.states.get(bindings.heater_switch).state, "on")
+        protected = set(bindings.entity_ids)
+        self.assertFalse([call for call in self.calls if call[2].get("entity_id") in protected])
+        self.assertTrue(guard._latched)
+        self.assertFalse(guard.diagnostics["latched"])
+        self.assertEqual((await runtime.controls.store.async_load())["pending_auxiliaries"], [heater])
 
     async def test_external_reload_waits_for_delayed_off_before_leaving_loaded_lifecycle(self):
         runtime, _ = await self.runtime(entry_id="delayed_external_reload")

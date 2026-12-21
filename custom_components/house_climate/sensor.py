@@ -640,6 +640,9 @@ class HeaterPowerStatus(ControllerEntity):
         super().__init__(entry, "heater_power_guard")
 
     def captured_guard(self):
+        status = getattr(self.runtime, "status", {}).get("power_guard") or {}
+        if status.get("auxiliary_disabled"):
+            return status
         observations = getattr(self.runtime.power_guard, "shutdown_observations", None)
         return (observations.guard_current if observations is not None
                 else getattr(self.runtime, "status", {}).get("power_guard") or {})
@@ -647,6 +650,8 @@ class HeaterPowerStatus(ControllerEntity):
     @property
     def native_value(self):
         guard = self.captured_guard()
+        if guard.get("auxiliary_disabled"):
+            return "Auxiliary disabled"
         supervised = guard.get("supervised_recovery") or {}
         if supervised.get("active") and not guard.get("power_restore_cleanup_pending"):
             return short(supervised.get("reason") or "Supervised heater recovery in progress")

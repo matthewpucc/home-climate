@@ -90,6 +90,8 @@ def controller_entity_ids(config):
         config.entity("auxiliary_watchdog", "automation"),
         config.entity("auxiliary_probe_safe", "binary_sensor"),
     }
+    if config.auxiliary_disabled:
+        entities.discard(config.heater_entity)
     if config.legacy:
         from .controller.legacy import NUMBERS, TIMES, TOGGLES, helper
         for domain, names in (("input_number", NUMBERS), ("input_datetime", TIMES),
@@ -667,6 +669,8 @@ class NativeAPI:
     async def _async_service_job(self, path, domain, service, body, deadline, activation,
                                   generation, dispatch, repair_epoch, operation, *, off_queue_deadline=None,
                                   mode_recovery_reason=None, head_revision=None):
+        if self.config.auxiliary_disabled and body.get("entity_id") == self.config.heater_entity:
+            raise HAActivationDeferred("Auxiliary disabled")
         if activation and self.stop_event.is_set():
             raise HAStopping("Controller is stopping; activation was not dispatched")
         dispatch_deadline = (off_queue_deadline if off_queue_deadline is not None and not self.stop_event.is_set()
@@ -702,8 +706,6 @@ class NativeAPI:
             if issue or confirming:
                 raise HAActivationDeferred(issue or HEARTBEAT_WAIT_REASON)
             controls.check_activation(body.get("entity_id"), body, generation=generation)
-        if activation and self.config.auxiliary_disabled and body.get("entity_id") == self.config.heater_entity:
-            raise HAActivationDeferred("Auxiliary disabled")
         if activation and self.power_guard is not None:
             # Check on HA's loop immediately before dispatch, not against an old
             # worker snapshot. Off requests always remain allowed.
@@ -870,6 +872,9 @@ class NativeAPI:
 
     @callback
     def capture_auxiliary_target(self):
+        if self.config.auxiliary_disabled:
+            self._auxiliary_target_snapshot = None
+            return
         try:
             self._auxiliary_target(self.config.heater_high_setpoint_f)
         except HAError:
@@ -877,6 +882,8 @@ class NativeAPI:
 
     @callback
     def _auxiliary_target(self, ceiling_f):
+        if self.config.auxiliary_disabled:
+            raise HAError("Auxiliary disabled")
         try:
             component = self.hass.data.get(DATA_COMPONENT)
             entity = component.get_entity(self.config.heater_entity) if component else None
@@ -1389,6 +1396,8 @@ class ControllerRuntime:
     @callback
     def _async_climate_changed(self, event):
         if event.data["entity_id"] == self.config.heater_entity:
+            if self.config.auxiliary_disabled:
+                return
             self.api.capture_auxiliary_target()
         if self.stop_event.is_set():
             return
@@ -1432,8 +1441,10 @@ class ControllerRuntime:
             self.controls.async_start()
         if self.power_guard is not None:
             self.power_guard.async_start()
+        climate = (list(self.config.heads.values()) if self.config.auxiliary_disabled
+                   else self.config.climate_entities)
         self._remove_climate_listener = async_track_state_change_event(
-            self.hass, [*self.config.climate_entities, *self._window_entities, *self._outdoor_entities], self._async_climate_changed
+            self.hass, [*climate, *self._window_entities, *self._outdoor_entities], self._async_climate_changed
         )
         self.finished = self.hass.loop.create_future()
         self.thread = threading.Thread(
@@ -1596,6 +1607,20 @@ class ControllerRuntime:
                 "remaining_seconds": max(0, self._unload_deadline - self.hass.loop.time()),
                 "sampled_at": datetime.now(timezone.utc).isoformat(),
             }
+
+    @callback
+    def park_auxiliary(self):
+        """Relinquish the old runtime's auxiliary control before reloading."""
+        if self.config.auxiliary_disabled:
+            return
+        self.config = replace(self.config, auxiliary_disabled=True)
+        self.api.config = self.config
+        self.api.entity_ids = controller_entity_ids(self.config)
+        self.api.capture_auxiliary_target()
+        if self.controls is not None:
+            self.controls.park_auxiliary()
+        if self.power_guard is not None:
+            self.power_guard.park_auxiliary()
 
     @callback
     def async_schedule_options_reload(self, entry_id):
@@ -1795,7 +1820,11 @@ class ControllerRuntime:
         self._set_unload_phase("device_handoff")
         controls_closed = await self._async_close_controls(wait_for_ack)
         devices = (*self.config.climate_entities, *self.config.fans.values())
-        jobs_closed = not self.api.service_jobs(devices) and not self.api.uncertain_service_jobs(devices)
+        # Actual old calls must settle. Saved auxiliary uncertainty is not
+        # an active job and cannot hold independent equipment hostage.
+        proof_devices = tuple(entity for entity in devices if not (
+            self.config.auxiliary_disabled and entity == self.config.heater_entity))
+        jobs_closed = not self.api.service_jobs(devices) and not self.api.uncertain_service_jobs(proof_devices)
         closed = controls_closed and recovery_closed and jobs_closed
         if closed:
             if self.power_guard is not None:

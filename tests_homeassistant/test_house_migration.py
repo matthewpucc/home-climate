@@ -453,7 +453,7 @@ class HousePowerBridgeTests(NativeFixture, unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_register("switch", "turn_off", confirmed_off)
         self.hass.services.async_register(DOMAIN, "generate_package", AsyncMock())
         self.hass.data[DOMAIN] = runtime
-        entry = SimpleNamespace(entry_id="late-outlet-unload", runtime_data=runtime)
+        entry = SimpleNamespace(entry_id="late-outlet-unload", runtime_data=runtime, data={}, options={})
         old_manager = self.hass.config_entries
         self.hass.config_entries = ConfigEntries(self.hass, {})
         service_timeout = patch("custom_components.house_climate.power_guard.SERVICE_TIMEOUT_SECONDS", .05)

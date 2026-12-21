@@ -606,7 +606,7 @@ class HeaterPowerGuard:
 
     @property
     def blocked(self):
-        return (self._blocked or self._wall_stop is not None or self._soc_loss_started is not None
+        return (self.auxiliary_disabled or self._blocked or self._wall_stop is not None or self._soc_loss_started is not None
                 or self._closing or self._closed or bool(self._persistence_error)
                 or self._manual_recovery_required or self._emergency_ac_latched
                 or (self.bindings.heater_switch is not None and not self._switch_observed("on"))
@@ -902,7 +902,7 @@ class HeaterPowerGuard:
     @property
     def power_cut_confirmed(self):
         """Actual dedicated-plug feedback, not completion of a service call."""
-        if (self._identity_mismatch or self._positive_tasks or self._emergency_service_tasks
+        if (self.auxiliary_disabled or self._identity_mismatch or self._positive_tasks or self._emergency_service_tasks
                 or self._compensation_pending or self._restoring):
             return False
         if _uses_dedicated_meter(self.bindings):
@@ -959,6 +959,8 @@ class HeaterPowerGuard:
     @property
     def shutdown_confirmed(self):
         """Keep known electrical contradictions from becoming cached Off proof."""
+        if self.auxiliary_disabled:
+            return False
         if self.power_cut_confirmed:
             return True
         if self._wall_stop is not None or self._shutdown_contradicted:
@@ -1149,7 +1151,7 @@ class HeaterPowerGuard:
 
     def _update_alerts(self):
         # Missing or unconfirmed telemetry is diagnostic, not a user alert.
-        telemetry_fault = self._battery_telemetry_fault()
+        telemetry_fault = not self.auxiliary_disabled and self._battery_telemetry_fault()
         if telemetry_fault and not self._battery_telemetry_fault_logged:
             _LOGGER.warning(
                 "Auxiliary battery telemetry did not recover within %.0f seconds (%s); "
@@ -1160,7 +1162,7 @@ class HeaterPowerGuard:
         if self.alerts is None:
             return
         try:
-            self.alerts.update("auxiliary_low_battery", self._low_battery_alert_active,
+            self.alerts.update("auxiliary_low_battery", not self.auxiliary_disabled and self._low_battery_alert_active,
                 "Home Climate: battery reserve low",
                 ("The last qualified battery reading is at or below the 40% reserve. Dyson is under manual control; "
                  "Home Climate will not apply the automated reserve cutoff." if self.manual_control else
@@ -1171,11 +1173,12 @@ class HeaterPowerGuard:
                 shutdown_message = (
                     "Heater shutdown could not be verified. Check the heater and cut power locally if needed. "
                     "Leave the relay Off. Supervised manual recovery is required before automation can resume.")
-            self.alerts.update("auxiliary_shutdown_fault", bool(self._shutdown_fault or self._shutdown_contradicted
-                               or self._emergency_ac_latched),
+            self.alerts.update("auxiliary_shutdown_fault", not self.auxiliary_disabled and bool(
+                               self._shutdown_fault or self._shutdown_contradicted or self._emergency_ac_latched),
                 "Home Climate: heater shutdown needs attention",
                 shutdown_message, severity="critical")
-            self.alerts.update("auxiliary_retained_recovery", self._retained_cut_recovery_pending,
+            self.alerts.update("auxiliary_retained_recovery",
+                not self.auxiliary_disabled and self._retained_cut_recovery_pending,
                 "Home Climate: heater recovery pending",
                 "A saved heater cutoff claim requires supported recovery before automated use.")
         except Exception:
@@ -1184,13 +1187,13 @@ class HeaterPowerGuard:
 
     @property
     def diagnostics(self):
-        r = self._reading
+        r = PowerReading(issue="Auxiliary disabled") if self.auxiliary_disabled else self._reading
         blocked = self.blocked
-        silence_expected = self._meter_silence_expected()
+        silence_expected = not self.auxiliary_disabled and self._meter_silence_expected()
         # A completed request leaves internal evidence available to the control
         # code. Do not display its later expiry as a new active shutdown. This
         # projection never clears, refreshes or otherwise changes that evidence.
-        shutdown_active = bool(blocked or self._latched or self._cut_owned
+        shutdown_active = not self.auxiliary_disabled and bool(blocked or self._latched or self._cut_owned
             or self._restoring or self._cutting or self._restore_intent
             or self._manual_recovery_required or self._emergency_ac_latched
             or self.commissioning_active or self._shutdown_contradicted
@@ -1204,10 +1207,11 @@ class HeaterPowerGuard:
                 if stamp is not None), default=None)
         snapshot_until = self.soc_grace_until
         remaining = max(0, snapshot_until - self._clock()) if snapshot_until is not None else None
-        return {"blocked": blocked, "reason": self._reason,
+        return {"blocked": blocked, "reason": "Auxiliary disabled" if self.auxiliary_disabled else self._reason,
+                "auxiliary_disabled": self.auxiliary_disabled,
                 "soc_grace_active": remaining is not None and remaining > 0,
                 "soc_grace_remaining_seconds": remaining,
-                "latched": self._latched, "switch_cut_owned": self._cut_owned,
+                "latched": self._latched and not self.auxiliary_disabled, "switch_cut_owned": self._cut_owned,
                 "power_cut_confirmed": self.power_cut_confirmed,
                 "restoring": self._restoring, "restore_attempts": self._restore_attempts,
                 "power_restore_inflight": bool(self._positive_tasks),
@@ -1218,7 +1222,7 @@ class HeaterPowerGuard:
                 "heater_meter_kind": self._heater_meter()[3],
                 "electrical_stop_confirmed": (shutdown_active and self._wall_stop is None
                     and self._heater_meter_stopped(after=electrical_boundary) is True),
-                "shutdown_evidence": self._shutdown_evidence(),
+                "shutdown_evidence": "inactive" if self.auxiliary_disabled else self._shutdown_evidence(),
                 "shutdown_contradicted": self._shutdown_contradicted,
                 "manual_override": self.manual_control,
                 "shutdown_active": shutdown_active,
@@ -1229,7 +1233,8 @@ class HeaterPowerGuard:
                 "watt_limits_enforced": False,
                 "ac_output_enabled": r.ac_enabled, "supply_reported_at": r.supply_reported_at,
                 "supply_evidence": r.supply_evidence,
-                "supplying_loads": r.supplying_loads, "heater_draw_status": self._heater_draw_status(silence_expected=silence_expected),
+                "supplying_loads": r.supplying_loads, "heater_draw_status": ("not_monitored" if self.auxiliary_disabled else
+                                               self._heater_draw_status(silence_expected=silence_expected)),
                 "heater_meter_issue": None if silence_expected else r.meter_issue,
                 "heater_meter_raw_issue": r.meter_issue,
                 "heater_meter_silence_expected": silence_expected,
@@ -1241,14 +1246,14 @@ class HeaterPowerGuard:
                 "aggregate_stop": (self._aggregate_outcome.as_dict()
                                    if shutdown_active and self._aggregate_outcome else None),
                 "supply_profile": getattr(self.bindings, "supply_profile", "bluetti_output"),
-                "emergency_ac_enabled": self._emergency_enabled,
-                "emergency_ac_latched": self._emergency_ac_latched,
+                "emergency_ac_enabled": self._emergency_enabled and not self.auxiliary_disabled,
+                "emergency_ac_latched": self._emergency_ac_latched and not self.auxiliary_disabled,
                 "emergency_ac_status": self._emergency_ac_status,
                 "emergency_ac_attempts": self._emergency_ac_attempts,
                 "emergency_ac_inflight": bool(self._emergency_service_tasks),
                 "emergency_notification_error": self._notice_error,
-                "manual_recovery_required": self._manual_recovery_required,
-                "shutdown_fault": self._shutdown_fault,
+                "manual_recovery_required": self._manual_recovery_required and not self.auxiliary_disabled,
+                "shutdown_fault": self._shutdown_fault and not self.auxiliary_disabled,
                 "restore_approval_pending": self._restore_approved_until is not None,
                 "retained_cut_recovery_pending": self._retained_cut_recovery_pending,
                 "binding_identity_mismatch": self._identity_mismatch,
@@ -1259,7 +1264,7 @@ class HeaterPowerGuard:
                      if key in self._wall_recovery}),
                 "circuit_power_w": r.circuit_w, "elite_input_w": r.input_w,
                 "elite_output_w": r.output_w, "battery_percent": r.battery_percent,
-                "battery_telemetry_fault": self._battery_telemetry_fault(),
+                "battery_telemetry_fault": not self.auxiliary_disabled and self._battery_telemetry_fault(),
                 "battery_reserve_percent": None if self.bindings.wall_relay else BATTERY_RESERVE_PERCENT,
                 "heater_current_a": r.heater_a, "heater_power_w": r.heater_w,
                 "input_budget_w": r.input_budget_w,
@@ -1269,9 +1274,10 @@ class HeaterPowerGuard:
         self._update_alerts()
         self._publish_emergency_notice()
         current = self.diagnostics
-        self.shutdown_observations.capture(self, current)
+        if not self.auxiliary_disabled:
+            self.shutdown_observations.capture(self, current)
         stable = {key: current[key] for key in (
-            "blocked", "reason", "latched", "switch_cut_owned", "power_cut_confirmed",
+            "blocked", "reason", "auxiliary_disabled", "latched", "switch_cut_owned", "power_cut_confirmed",
             "battery_telemetry_fault",
             "restoring", "restore_attempts", "power_restore_inflight",
             "power_restore_cleanup_pending", "persistence_error", "live",
@@ -1291,14 +1297,16 @@ class HeaterPowerGuard:
 
     def _publish_emergency_notice(self):
         """Update one local notice; queue the chosen group once per latch."""
-        if not self._emergency_ac_latched and not self._notice_active:
+        emergency = self._emergency_ac_latched and not self.auxiliary_disabled
+        if not emergency and not self._notice_active and not (
+                self.auxiliary_disabled and self._emergency_ac_latched and self._notice_signature is None):
             return
         try:
             from homeassistant.components import persistent_notification
             notification_id = f"home_climate_heater_emergency_{self.entry_id}"
-            if not self._emergency_ac_latched:
+            if not emergency:
                 persistent_notification.async_dismiss(self.hass, notification_id)
-                self._notice_signature = None
+                self._notice_signature = ("auxiliary_disabled",) if self.auxiliary_disabled else None
                 self._notice_active = self._group_notice_queued = False
                 return
             reason = str(self._emergency_ac_reason or self._reason or "Heater shutdown is unconfirmed")[:2048]
@@ -1446,7 +1454,7 @@ class HeaterPowerGuard:
         # HA recreates State.last_changed at Core startup. It cannot establish
         # physical switch ownership across processes. The durable restore intent
         # (written before every On) is what prevents a stale ownership claim.
-        self._cut_changed = self._switch_changed()
+        self._cut_changed = None if self.auxiliary_disabled else self._switch_changed()
         self._cut_request_wall = None
         if self._latched or self._cut_owned or self._emergency_ac_latched or self._manual_recovery_required:
             self._latched = True
@@ -1464,15 +1472,27 @@ class HeaterPowerGuard:
             self._save()
         self._publish()
 
+    def park_auxiliary(self):
+        self.auxiliary_disabled = True
+        for remove in self._unsubscribers:
+            remove()
+        self._unsubscribers.clear()
+        self._active = False
+        self._restore_approved_until = None
+        self._reading = PowerReading(issue="Auxiliary disabled")
+        self._publish()
+
     def async_start(self):
         """Register inexpensive cached-state checks on HA's loop."""
-        if self._active or self._closed:
+        if self._active or self._closed or self.auxiliary_disabled:
             return
         from homeassistant.core import EVENT_CALL_SERVICE, callback
         from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
         @callback
         def changed(_event=None):
+            if self.auxiliary_disabled:
+                return
             if _event is not None:
                 self.shutdown_observations.ha_state(_event, self.bindings)
                 entity, state = _event.data.get("entity_id"), _event.data.get("new_state")
@@ -1673,7 +1693,7 @@ class HeaterPowerGuard:
             return None
 
     def _schedule_check(self):
-        if self._closed:
+        if self._closed or self.auxiliary_disabled:
             return
         self._recheck = True
         if self._check_task is None or self._check_task.done():
@@ -2785,6 +2805,8 @@ class HeaterPowerGuard:
 
     async def async_acknowledge_emergency(self):
         """Acknowledge manual recovery; never energize an outlet or shared AC."""
+        if self.auxiliary_disabled:
+            raise RuntimeError("Auxiliary disabled; recovery is not available while parked")
         if (self._recovery_task is not None and not self._recovery_task.done()
                 and getattr(self, "_recovery_operation", None) == "restore"):
             raise RuntimeError("A restoration approval is already in progress")
@@ -3088,6 +3110,8 @@ class HeaterPowerGuard:
 
     async def async_request_heater_off(self):
         """Apply configured stop stages to an explicitly requested heater stop."""
+        if self.auxiliary_disabled:
+            return False  # Never assert proof or dispatch a new action.
         if not self.live or self._closed:
             raise RuntimeError("Heater power guard is not available for live shutdown")
         if self._emergency_ac_latched:
@@ -3131,7 +3155,7 @@ class HeaterPowerGuard:
         self._safe_since = None
 
     def _observe(self):
-        if self._closed:
+        if self._closed or self.auxiliary_disabled:
             return
         if self._restore_approved_until is not None and self._clock() >= self._restore_approved_until:
             self._restore_approved_until = None
@@ -3502,22 +3526,22 @@ class HeaterPowerGuard:
     def _service(self, domain, service, entity, *, _before_dispatch=None, **data):
         if not self.live:
             raise RuntimeError("Shadow power guard forbids service calls")
-        if self.auxiliary_disabled and domain == "switch" and service == "turn_on":
-            raise RuntimeError("Auxiliary disabled; heater power restoration is not allowed")
+        if self.auxiliary_disabled:
+            raise RuntimeError("Auxiliary disabled; no heater commands are permitted")
         shared = entity == getattr(self.bindings, "emergency_ac_switch", None)
         if shared and (domain != "switch" or service != "turn_off"):
             raise RuntimeError("The emergency guard never turns shared AC On")
         observation = self.shutdown_observations.request(self, domain, service, entity, data)
         async def dispatch():
+            if self.auxiliary_disabled:
+                raise RuntimeError("Auxiliary disabled; queued heater command withdrawn")
             if _before_dispatch is not None:
                 _before_dispatch()
             self.shutdown_observations.command('guard_dispatched', observation)
             return await self.hass.services.async_call(
                 domain, service, {"entity_id": entity, **data}, blocking=True)
 
-        call = (dispatch() if _before_dispatch is not None or observation is not None else
-                self.hass.services.async_call(domain, service, {"entity_id": entity, **data}, blocking=True))
-        task = self.hass.async_create_task(call, eager_start=False)
+        task = self.hass.async_create_task(dispatch(), eager_start=False)
         self._service_tasks.add(task)
         if shared:
             self._emergency_service_tasks.add(task)
@@ -3820,6 +3844,8 @@ class HeaterPowerGuard:
         return self._emergency_ac_status in {"confirmed_off", "heater_load_stopped"}
 
     def _schedule_compensating_cut(self):
+        if self.auxiliary_disabled:
+            return
         self._blocked = self._latched = self._compensation_pending = True
         self._force_cut_again = True
         if self._compensating_task is None or self._compensating_task.done():
@@ -4041,6 +4067,8 @@ class HeaterPowerGuard:
             self._schedule_compensating_cut()
             self._publish()
             return False
+        if self.auxiliary_disabled and any(not job.done() for job in self._service_tasks):
+            return False
         if self._emergency_service_tasks:
             # Timed-out negative calls can ignore cancellation and finish late.
             # Do not release ownership while a shared AC Off is still in flight.
@@ -4048,14 +4076,14 @@ class HeaterPowerGuard:
             return False
         if self._recovery_task is not None and not self._recovery_task.done():
             return False
-        if self._emergency_ac_latched and not self.shutdown_confirmed:
+        if not self.auxiliary_disabled and self._emergency_ac_latched and not self.shutdown_confirmed:
             self._publish()
             return False
-        if self._emergency_ac_latched and self._persistence_error:
+        if not self.auxiliary_disabled and self._emergency_ac_latched and self._persistence_error:
             self._save()
             return False
-        if (self.live and self._cut_owned and not self._switch_cut_observed()
-                and not self._manual_policy_control):
+        if (not self.auxiliary_disabled and self.live and self._cut_owned
+                and not self._switch_cut_observed() and not self._manual_policy_control):
             await self._cut_switch(force=True)
             if not self._switch_cut_observed():
                 return False

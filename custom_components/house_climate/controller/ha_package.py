@@ -45,7 +45,7 @@ def package(config: Config) -> dict:
                 "name": "Home Climate auxiliary authorization", "has_date": True, "has_time": True}},
         "input_text": {f"{prefix}_status": {"name": "Home Climate status", "max": 255}},
     }
-    if not config.heater_entity:
+    if not config.heater_entity or config.auxiliary_disabled:
         return result
     probes = [{"entity": p.entity_id, "attribute": p.attribute or "", "unit": p.unit or "",
                "offset": p.offset_f, "report_on_change": p.report_on_change,
@@ -159,7 +159,7 @@ def write_dashboard(path: str, config: Config | None = None) -> None:
         return
     entities = [config.entity("enabled"), config.entity("status", "input_text"),
                 config.entity("heartbeat", "input_datetime"), config.entity("heater_owned")]
-    if config.heater_entity:
+    if config.heater_entity and not config.auxiliary_disabled:
         entities += [config.entity("auxiliary_probe_safe", "binary_sensor"), config.entity("auxiliary_watchdog", "automation")]
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)

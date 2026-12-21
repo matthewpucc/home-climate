@@ -458,7 +458,7 @@ class Executor:
         return True
 
     def off(self, entity, states, now, *, preserve_capability=False):
-        if entity == self.config.heater_entity and manual_auxiliary(self.config, states):
+        if entity == self.config.heater_entity and (self.config.auxiliary_disabled or manual_auxiliary(self.config, states)):
             return False  # Manual ownership is not an Off acknowledgement.
         if entity == self.config.heater_entity:
             if self._auxiliary_startup is not None:
@@ -807,7 +807,7 @@ class Executor:
         return True
 
     def climate(self, entity, mode, target_f, states, now, heater=False, *, comfort_target_f=None):
-        if entity == self.config.heater_entity and manual_auxiliary(self.config, states):
+        if entity == self.config.heater_entity and (self.config.auxiliary_disabled or manual_auxiliary(self.config, states)):
             return
         state = states.get(entity, {})
         if heater and mode == "heat" and self._auxiliary_failure is not None:
@@ -1016,7 +1016,7 @@ class Executor:
     def auxiliary(self, plan: Plan, states: dict, now: float):
         """One owner selects heat, fan-only, or off for the same physical heater."""
         entity = self.config.heater_entity
-        if entity is None:
+        if entity is None or self.config.auxiliary_disabled:
             return
         if manual_auxiliary(self.config, states):
             return
@@ -1648,7 +1648,8 @@ class Executor:
                     else self.marker(snapshot.get(entity, {}))))
             self._auxiliary_startup = None
         for entity in [*([self.config.heater_entity] if self.config.heater_entity else []), *self._managed_heads(snapshot), *self.config.fans.values()]:
-            if entity == self.config.heater_entity and manual_auxiliary(self.config, snapshot):
+            if entity == self.config.heater_entity and (self.config.auxiliary_disabled
+                                                       or manual_auxiliary(self.config, snapshot)):
                 continue
             request_id = None
             try:
