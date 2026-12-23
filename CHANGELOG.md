@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.57
+
+- Generalize Marketplace-facing documentation to describe configurable room arrangements and comfort policy without installation-specific details. No control behavior changes.
+
 ## 0.9.56
 
 - Keep Home Assistant backups running if the optional thermal-history snapshot refresh fails or times out. Preserve the previous verified snapshot and surface a persistent warning until a refresh succeeds.
