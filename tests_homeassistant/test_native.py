@@ -110,7 +110,17 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         for runtime in self.runtimes:
-            await runtime.async_stop()
+            stopped = await runtime.async_stop()
+            # A deliberately blocked synthetic handoff may retain runtime
+            # ownership. It must not retain a filesystem writer after the test
+            # ends. Production unload semantics are unchanged.
+            storage = runtime.thermal_storage
+            if storage is not None:
+                if not stopped:
+                    await storage.async_close()
+                worker = storage._thread
+                self.assertFalse(worker and worker.is_alive(),
+                                 "Thermal writer must stop before removing fixture directory")
         for remove in self.stops:
             remove()
         await self.hass.async_stop(force=True)
