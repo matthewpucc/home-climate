@@ -143,8 +143,7 @@ authorized by a `reported_consistent` result.
 Passive overnight observation is allowed. A future concrete trial can opt a
 non-sleep-sensitive head into overnight use only with explicit authorization
 and an aware, hard end timestamp. Every room served by a shared head must be
-classified; the safe default is sleep-sensitive. Initial Primary bedroom
-experiments remain daytime-only. This lifecycle does not add a UI setting or
+classified; the safe default is sleep-sensitive. Experiments in sleep-sensitive spaces remain daytime-only. This lifecycle does not add a UI setting or
 authorize any live test. The existing observation snapshot retains its
 conservative daytime diagnostic until a runtime trial adapter is implemented.
 

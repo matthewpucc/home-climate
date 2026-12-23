@@ -19,8 +19,7 @@ unresolved prior trial block enrollment.
 the entire duration plus restoration margin must fit between 09:00 and 22:00 in
 HA's timezone. Overnight enrollment requires explicitly declaring the served
 spaces non-sleep-sensitive and authorizing overnight operation. Do not use that
-exception for occupied sleeping rooms. The initial operational trial should be
-reviewed for a non-Primary room, not automatically selected from room names.
+exception for occupied sleeping rooms. An initial operational trial should be reviewed for a suitable non-sleep-sensitive space, not automatically selected from room names.
 
 Enrollment waits for a **natural heat/cool call**. It neither starts nor prolongs
 that call. After ordinary HVAC processing, it makes at most one experimental

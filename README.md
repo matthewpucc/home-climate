@@ -44,11 +44,11 @@ Supported purifiers can use [demand-directed room airflow](docs/directed-airflow
 
 ## Configurable comfort
 
-Office and Entertainment share the Bonus head; Guest, Primary and Living have their own heads. Living participates in normal shared-system arbitration. The auxiliary can supplement Living heat or provide it while the shared heat pump cools other rooms; it does not replace Living's head unconditionally.
+Rooms that share a heat-pump head participate in shared-system arbitration alongside rooms with dedicated heads. When configured, auxiliary heating can supplement demand for its assigned room, including when the shared system is cooling other rooms. It does not unconditionally replace that room's heat pump.
 
-The default weekly policy uses `America/Los_Angeles`. Overnight periods belong to the day they start. Limits-only periods enforce their room's lower and upper bounds without seeking a target. The configuration guide lists the explicit weekend transitions and the distinction between base profiles and schedules.
+Weekly policies use the configured time zone. Overnight periods belong to the day they start. Limits-only periods enforce a room's lower and upper bounds without seeking a target. The configuration guide explains the distinction between base profiles and schedules.
 
-Living's seasonal profile uses a 30-minute outdoor average: select warm above 61°F, cool below 59°F, and retain the current profile at or between those thresholds. Local observations are preferred; a qualified current weather observation can supply fallback. Missing evidence retains the profile and shows degradation. Seasonal comfort is separate from conservative freeze protection.
+Seasonal comfort profiles use a rolling outdoor-temperature average and separate warm and cool thresholds to avoid unnecessary profile changes. Local observations are preferred; a qualified current weather observation can supply fallback. Missing evidence retains the profile and shows degradation. Seasonal comfort is separate from conservative freeze protection.
 
 Room inputs have explicit physical-source identities. Independently located heat-pump probes can be normal room inputs when correctly assigned and qualified. Aliases of one physical probe count once, and one shared-head probe cannot stand in for two rooms. An internal equipment reading is not automatically a representative room measurement. Report timestamps, acquisition timestamps and uncertain freshness remain distinct in diagnostics.
 
@@ -98,6 +98,6 @@ Optional [Apple Home room fan controls](docs/homekit-room-fans.md) expose separa
 
 Run core tests with `python -m unittest discover -s tests -v`. Native tests use Python 3.14 and the [reviewed Home Assistant version](requirements/homeassistant/requirements.txt). Follow [CONTRIBUTING](CONTRIBUTING.md) for setup and [release records](docs/home-assistant-releases/) for compatibility results. Field capacity, sensor placement, network reliability and physical compressor operation still need live validation.
 
-The standalone CLI and container retain their file-configuration compatibility; they do not install the native house-specific electrical guard. Regenerate installed HA packages for this version: the generated watchdog now uses a separate auxiliary-authorization helper. Do not pair a new worker with an old generated watchdog. The configuration guide explains the house/generic dynamic-stop distinction.
+The standalone CLI and container retain their file-configuration compatibility; they do not install the native installation-specific electrical guard. Regenerate installed HA packages for this version: the generated watchdog now uses a separate auxiliary-authorization helper. Do not pair a new worker with an old generated watchdog. The configuration guide explains the house/generic dynamic-stop distinction.
 
 MIT licensed.
