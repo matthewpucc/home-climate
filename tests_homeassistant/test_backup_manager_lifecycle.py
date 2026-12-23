@@ -38,6 +38,45 @@ class BackupManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.record("after duplicate post")
         self.assertFalse(self.storage.diagnostics["backup_paused"])
 
+    async def test_snapshot_timeout_does_not_abort_core_backup(self):
+        from unittest.mock import patch
+        from custom_components.house_climate.controller import thermal_snapshot
+
+        await self.ready()
+        await self.record("before backup")
+        await self.storage.async_pre_backup()
+        old_snapshot = self.storage.snapshot_path.stat()
+        old_commit = self.storage._snapshot_info.last_commit
+        self.hass.data[DOMAIN] = SimpleNamespace(thermal_storage=self.storage)
+        manager = SimpleNamespace(hass=self.hass, platforms={DOMAIN: backup})
+        with patch.object(thermal_snapshot, "publish", side_effect=TimeoutError), \
+                patch.object(backup.persistent_notification, "async_create") as notice, \
+                patch.object(backup.persistent_notification, "async_dismiss") as dismiss:
+            await BackupManager.async_pre_backup_actions(manager)
+            notice.assert_called_once()
+            self.assertIn("stale or missing", notice.call_args.args[1])
+            dismiss.assert_not_called()
+        self.assertEqual(self.storage.snapshot_path.stat().st_ino, old_snapshot.st_ino)
+        self.assertEqual(self.storage._snapshot_info.last_commit, old_commit)
+        self.assertEqual(self.storage.diagnostics["snapshot_error"], "TimeoutError")
+        await self.record("after timeout")
+        with patch.object(backup.persistent_notification, "async_dismiss") as dismiss:
+            await BackupManager.async_pre_backup_actions(manager)
+            dismiss.assert_called_once_with(self.hass, backup._NOTICE_ID)
+        self.assertIsNone(self.storage.diagnostics["snapshot_error"])
+
+    async def test_missing_snapshot_and_notice_failure_do_not_abort_core_backup(self):
+        from unittest.mock import patch
+
+        self.hass.data[DOMAIN] = SimpleNamespace(thermal_storage=self.storage)
+        manager = SimpleNamespace(hass=self.hass, platforms={DOMAIN: backup})
+        self.assertFalse(self.storage.snapshot_path.exists())
+        with patch.object(backup.persistent_notification, "async_create",
+                          side_effect=RuntimeError("notice unavailable")):
+            await BackupManager.async_pre_backup_actions(manager)
+        self.assertFalse(self.storage.snapshot_path.exists())
+        self.assertFalse(self.storage.path.exists())
+
     async def test_stock_archive_and_restore_discards_newer_cache(self):
         """Real securetar + installed stock Core exclusions/restore clearing.
 
