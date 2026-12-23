@@ -2,7 +2,7 @@
 
 ## 0.9.57
 
-- Generalize Marketplace-facing documentation to describe configurable room arrangements and comfort policy without installation-specific details. No control behavior changes.
+- Generalize Marketplace-facing and technical documentation, examples, and changelog descriptions to avoid unnecessary installation-specific details. No control behavior changes.
 
 ## 0.9.56
 
@@ -193,7 +193,7 @@
 
 ## 0.9.16
 
-- Add a bounded, Home Climate-only head-fan command evidence lifecycle with fixed deadlines, cancellation and cached-report consistency checks. Physical confirmation remains unknown. Document explicit non-sleep-sensitive overnight trial eligibility while protecting Primary; no runtime dispatch, fan experiment, learned actuation, or Kumo change is enabled.
+- Add a bounded, Home Climate-only head-fan command evidence lifecycle with fixed deadlines, cancellation and cached-report consistency checks. Physical confirmation remains unknown. Document explicit non-sleep-sensitive overnight trial eligibility while protecting sleep-sensitive rooms; no runtime dispatch, fan experiment, learned actuation, or Kumo change is enabled.
 
 ## 0.9.15
 
@@ -211,7 +211,7 @@
 
 - Validate the full native suite against Home Assistant 2026.11.1 and initialize native registry fixtures in startup order. Update installation guidance for built-in Marketplace while preserving its hacs.json/release compatibility contract.
 
-- Add read-only per-head fan investigation evidence to plans, with honest unknown physical confirmation, shared-room grouping, and a local 22:00–09:00 sleep-window eligibility check. No fan actuation or learned control is enabled. Document staged fan-first validation and remaining implementation gates.
+- Add read-only per-head fan investigation evidence to plans, with honest unknown physical confirmation, shared-room grouping, and a configured local sleep-window eligibility check. No fan actuation or learned control is enabled. Document staged fan-first validation and remaining implementation gates.
 
 ## 0.9.11
 
@@ -227,7 +227,7 @@
 
 ## 0.9.9
 
-- Add persistent per-room purifier speed overrides in Configure. Hold only selected rooms at a requested percentage, including Office and Entertainment at 70%, while preserving other rooms, existing directed-airflow profiles and activation/shutdown checks. Clearing a room override restores its automatic baseline and scheduled/thermal speeds. Zero holds Off during active control; supported speed steps and existing recovery behavior still apply. See [room speed overrides](docs/configuration.md#room-speed-overrides). No live configuration changes or deployment.
+- Add persistent per-room purifier speed overrides in Configure. Hold only selected rooms at a requested percentage, without affecting unrelated rooms, while preserving existing directed-airflow profiles and activation/shutdown checks. Clearing a room override restores its automatic baseline and scheduled/thermal speeds. Zero holds Off during active control; supported speed steps and existing recovery behavior still apply. See [room speed overrides](docs/configuration.md#room-speed-overrides). No live configuration changes or deployment.
 
 ## 0.9.8
 
@@ -244,9 +244,9 @@
 
 ## 0.9.5
 
-- Add demand-directed per-device purifier sweeps with explicit room intent, provisional calibration metadata, direction confirmation/dwell, and stable minimum-speed baseline. Office can use its accepted Entertainment-facing sweep or provisionally accepted Office-facing sweep; Entertainment retains only its known local circulation profile. Comfort aim does not create or satisfy HVAC demand, and limits-only periods do not invent comfort demand from nominal targets.
+- Add demand-directed per-device purifier sweeps with explicit room intent, provisional calibration metadata, direction confirmation/dwell, and stable minimum-speed baseline. A transfer-capable fan can use its configured verified or provisional sweeps; a local-circulation-only device retains its own known profile. Comfort aim does not create or satisfy HVAC demand, and limits-only periods do not invent comfort demand from nominal targets.
 - Stage outlet and atomic sweep acknowledgement before direction-dependent boosts through a guarded native hass-dyson adapter. Retain purifier minimums and existing speed quantization; recheck identity, ownership, lifecycle, current demand and allowed speed at actual dispatch. Expose requested/reported settings and independent failures in Controller status. Generic/legacy rules remain opt-in; CLI/add-on directed configurations safely withhold unsupported boosts. See [directed airflow](docs/directed-airflow.md) for migration and later calibration. No deployment, live binding or protection-policy changes.
-- Distinguish switchable Office outlet feedback from Entertainment's explicitly accepted fixed-outlet local sweep. Pin fixed calibration privately to its registered device across reloads; never infer support from a default Forward string, issue unsupported direction writes, or command reverse. Both modes still require fresh matching sweep and enabled-oscillation feedback before boost.
+- Distinguish switchable-outlet feedback from an explicitly accepted fixed-outlet local sweep. Pin fixed calibration privately to its registered device across reloads; never infer support from a default Forward string, issue unsupported direction writes, or command reverse. Both modes still require fresh matching sweep and enabled-oscillation feedback before boost.
 
 ## 0.9.4
 
@@ -278,8 +278,8 @@
 
 ## 0.9.0
 
-- Make house room schedules, comfort bands, priorities, peak hours and terminal recovery settings editable while preserving private device bindings. Add start-day weekly overnight schedules, room-specific limits-only operation and seasonal Living profiles selected by a qualified 30-minute outdoor average with 59–61°F hysteresis. Retain the last profile during source loss; regional weather fallback needs an actual observation timestamp. Existing temporary holds remain bounded by schedule transitions.
-- Include the Living heat pump in ordinary shared-system arbitration. Use auxiliary heat as supplementary or independent local heat, with a stronger efficiency bias during the configured peak window. Qualified observations govern sustained-deficit and recovery decisions; missing trends remain unknown. Set automated auxiliary heat to 80°F and let confirmed-open rooms yield ordinary comfort constraints in either direction while preserving protection limits and equipment timers.
+- Make house room schedules, comfort bands, priorities, peak hours and terminal recovery settings editable while preserving private device bindings. Add start-day weekly overnight schedules, room-specific limits-only operation and seasonal profiles selected by a qualified outdoor average with configurable hysteresis. Retain the last profile during source loss; regional weather fallback needs an actual observation timestamp. Existing temporary holds remain bounded by schedule transitions.
+- Include the head serving the auxiliary-heated room in ordinary shared-system arbitration. Use auxiliary heat as supplementary or independent local heat, with a stronger efficiency bias during the configured peak window. Qualified observations govern sustained-deficit and recovery decisions; missing trends remain unknown. Set automated auxiliary heat to 80°F and let confirmed-open rooms yield ordinary comfort constraints in either direction while preserving protection limits and equipment timers.
 - Replace software input/output watt ceilings and the circuit exception with battery above 40% and corroborating supply signals. An available reported AC-On state plus fresh battery/output reports can qualify ordinary admission without a separate physical AC read; zero output before startup is inconclusive. Keep totals diagnostic and retain existing shutdown timing, state-only acknowledgement and genuine fault handling. Required new AC wiring is explicit; see `docs/auxiliary-supply-policy.md`.
 - Add explicit persistent manual takeover of the auxiliary only. Other room comfort continues; deliberate manual operation is not reclaimed by reserve policy, schedules or recovery presets. Low-battery critical alerts and genuine fault obligations remain. Returning control requires supported current evidence and no outstanding ownership or command uncertainty.
 - Persist terminal recovery intent for controller-owned heads and fans when active control ends, including disable, restart and fault. Apply configured dual-setpoint recovery and circulation only after safe stop and protective timers. Preserve incomplete handoffs, manual changes and late jobs rather than claiming success. Retain auxiliary cleanup independently; failed-shutdown power restoration requires explicit approval and durable evidence. Read-only Matter feedback supports retained-cut acknowledgement without manufacturing freshness or cycling power.
@@ -405,11 +405,11 @@
 
 - Replace the native room/schedule editor with a fixed operating policy and private device-role bindings. Keep one live-command opt-in and the existing dashboard temperature/range cards.
 - Keep actual entity IDs in a private Home Assistant JSON file; publish only synthetic bindings. Migrate existing room identities, area assignments, and valid temporary holds using that private map. Holds cannot extend past the next fixed schedule boundary.
-- Use ambient probes for room control; exclude heat-pump and living-room heater thermometers. Preserve valid cold-corner ambient readings alongside other independent probes without invented offsets.
+- Use ambient probes for room control; exclude heat-pump and auxiliary-heater thermometers. Preserve valid cold-corner ambient readings alongside other independent probes without invented offsets.
 - Stop heating/cooling with a 1°F house-limit reserve and a short worsening-trend forecast, including fresh maintenance and minimum-run retention.
-- Add a native living-room heater power guard: conservative 1350 W circuit/input budget, separate 2000 W battery-output spike threshold, and 40% battery reserve. Apply the 12 A ceiling to circuit/input only; use downstream heater current for recovery confirmation rather than an output limit.
+- Add a native auxiliary heater power guard: conservative 1350 W circuit/input budget, separate 2000 W battery-output spike threshold, and 40% battery reserve. Apply the 12 A ceiling to circuit/input only; use downstream heater current for recovery confirmation rather than an output limit.
 - Request Dyson Off, then cut only its dedicated outlet if acknowledgement fails. Restore guard-owned power only after battery exceeds 40%, safe load/cooldown checks, and fresh physical power/thermostat feedback; never force heat.
-- Persist power-cut ownership and protect unload/restart from delayed outlet restoration. Keep the Elite and network outlets outside the actuator set.
+- Persist power-cut ownership and protect unload/restart from delayed outlet restoration. Keep unrelated power outlets outside the actuator set.
 - Explain that Emporia real watts are a conservative input budget, not a full-circuit RMS-current measurement. The independent native guard is not installed by the legacy standalone/add-on path.
 
 ## 0.6.9

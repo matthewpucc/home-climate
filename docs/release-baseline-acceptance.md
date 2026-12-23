@@ -5,15 +5,7 @@ baseline. It is a checklist of required outcomes, not evidence that a candidate
 is released, installed, or ready to operate equipment. Record results against an
 exact commit and installed artifact. Use the current configuration when a value
 is configurable; do not infer installed settings from defaults in this document.
-The candidate version is 0.9.0; publication and live acceptance must be recorded
-separately.
-
-The planned supervised session is November 2, 2026, 12:00–15:00
-`America/Los_Angeles` (20:00–23:00 UTC). The delivery target is November 3 at
-12:00 local time (20:00 UTC), with the agreed version deployed and running.
-These dates do not authorize unattended testing. The previously proposed
-overnight trial remains canceled. Future experiments follow the separate
-[thermal experiment protocol](thermal-experiment-series.md).
+Record the candidate version and publication/live acceptance separately. Schedule supervised testing with the operator; this document does not authorize an unattended trial. Future experiments follow the separate [thermal experiment protocol](thermal-experiment-series.md).
 
 ## Candidate record
 
@@ -58,18 +50,15 @@ commissioning test substitutes for the applicable current evidence.
   switch report.
 - [ ] Verify the room-reference probes, physical locations and source identities.
   The shared head's external probe belongs only to its actual room. Do not count
-  aliases as independent corroboration. The Living internal head probe remains
-  excluded from normal fusion pending comparison.
-- [ ] Confirm that recently recovered sensors continue reporting; one new sample
-  after a battery replacement is not proof of sustained reporting. Resolve large
+  aliases as independent corroboration. Unverified internal equipment probes remain
+  excluded from normal fusion until validated.
+- [ ] Confirm that sensors continue reporting; one new sample
+  after any device interruption is not proof of sustained reporting. Resolve large
   probe disagreements before using a room as a test boundary. Account for a
   purifier probe's operating-state restriction if configured.
-- [ ] Establish the Primary room ceiling and a preemptive stop margin for the
-  session. A prior planning value was 71°F; it is a ceiling, not a heating target
-  or a guarantee of room temperature. If already above the approved ceiling,
-  do not begin a heating phase that could worsen it.
+- [ ] Establish each protected test room's approved ceiling and a preemptive stop margin for the session. A ceiling is not a heating target or a guarantee of room temperature. If already above the approved ceiling, do not begin a heating phase that could worsen it.
 - [ ] Verify current outdoor inputs, window states, battery/supply indications,
-  dedicated meter and actual supported head/fan modes. KSEA fallback must be a
+  dedicated meter and actual supported head/fan modes. Any configured regional weather fallback must be a
   qualified current observation, with physical observation age distinguished from
   HA update time; do not use forecast data as an observation.
 - [ ] Verify normal notification routing and the critical route's supported
@@ -88,11 +77,11 @@ cases. Do not reproduce unsafe conditions on equipment merely to test them.
 | --- | --- |
 | Editable room policy | Schedule, band, priority, peak-window and recovery changes validate, save and reload without restoring obsolete fixed settings. |
 | Weekly schedules | Start-day overnight ownership; approved weekend transitions; half-open endpoints; reject conflicting overlaps and verify the base profile in gaps; timezone and DST cases. Limits-only seeks the scheduled bounds, not a comfort target. |
-| Seasonal Living profiles | Thirty-minute qualified average; warm above 61°F, cool below 59°F, retain at/between thresholds; startup, source switching, expiry and persistence; conservative freeze handling remains separate. |
+| Seasonal profiles | Configured qualified average; choose warm/cool using the configured thresholds, retain at/between thresholds; startup, source switching, expiry and persistence; conservative freeze handling remains separate. |
 | Room evidence | Explicit external head probes eligible; physical aliases deduplicated; shared probe assigned once; missing/stale/invalid sources and operating-state restrictions visible; no duplicate offset application. |
-| Shared demand | Living head participates normally. Auxiliary supplements or supplies Living while the shared system cools, without taking Living permanently out of arbitration. Window comfort yielding works in both directions; actual protection remains. |
+| Shared demand | The head serving the auxiliary-heated room participates normally. Auxiliary heat can supplement a room while the shared system cools, without taking its head permanently out of arbitration. Window comfort yielding works in both directions; actual protection remains. |
 | Auxiliary policy | Automated reserve requires battery above 40% and qualified supply signals; zero pre-start output is inconclusive. No software input/output watt ceiling is reintroduced in admission, running, queued dispatch or recovery. Automated thermostat setting is 80°F. |
-| Peak and off-peak | Default peak window 17:00–21:00 local: at least 1°F below the band for 15 minutes without meaningful recovery, or at least 2°F below without the full wait. Meaningful recovery is at least 0.5°F toward the band over 10 minutes of qualified observations; stop auxiliary heat 0.5°F inside the band. Missing trend is unknown. Off-peak help does not inherit the peak 1°F/15-minute prerequisite. Equipment timers still apply. |
+| Peak and off-peak | Configured peak window: at least 1°F below the band for 15 minutes without meaningful recovery, or at least 2°F below without the full wait. Meaningful recovery is at least 0.5°F toward the band over 10 minutes of qualified observations; stop auxiliary heat 0.5°F inside the band. Missing trend is unknown. Off-peak help does not inherit the peak 1°F/15-minute prerequisite. Equipment timers still apply. |
 | Manual auxiliary ownership | Explicit, durable takeover affects only the auxiliary; other comfort continues. Reserve cutoff and recovery preset do not reclaim the manually owned unit; low-reserve alerts and genuine fault obligations remain. Return is explicit and checks readiness. |
 | Independent leases | Controller health renews separately from auxiliary authorization; defaults 300/120 seconds. Auxiliary supervision failure cannot be concealed by a healthy general heartbeat. Native/generated settings agree; stale owner generations cannot renew leases. |
 | Command confirmation | Heat-pump activation retains 120 seconds. Shared-head changeover Off attempts at 0/15/30 seconds stop early on confirmation; failure is visible at 45 seconds and blocks changeover. Later safety cleanup is accounted for separately. |

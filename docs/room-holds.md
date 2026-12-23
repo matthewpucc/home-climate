@@ -30,26 +30,9 @@ Their stable integration unique IDs are `<entry_id>_resume_schedule_<room_id>` a
 
 Expose only the intended room's resume button and comfort-mode sensor to the Home Assistant Assist/MCP connection, using the entities' voice-assistant exposure settings. No JSON binding change, helper script, general service-call tool, or equipment exposure is required. Use unique, unambiguous entity names or aliases. The feature does not expose entities automatically, and merely exposing the virtual climate entity does not add a preset-setting capability to MCP.
 
-The My Wanderings connector schema inspected during development provides:
+The exact MCP tool names depend on the configured connector. Discover the unique comfort-mode sensor and resume-schedule button, read the mode, then use the connector’s narrowly scoped button action only when authorized. Read the same sensor again and require it to report Schedule.
 
-```javascript
-// Discovery/readback first. Use the actual uniquely resolved name/alias.
-await codemode.hass_mcp_homeassistant__GetLiveContext({
-  name: "<actual room comfort-mode entity name or alias>", domain: "sensor"
-});
-
-// Only after authorized release and successful unique entity discovery:
-await codemode.hass_mcp_intent__HassTurnOn({
-  name: "<actual room resume-schedule button name or alias>", domain: ["button"]
-});
-
-// Read again; require the intended room's sensor to report Schedule.
-await codemode.hass_mcp_homeassistant__GetLiveContext({
-  name: "<actual room comfort-mode entity name or alias>", domain: "sensor"
-});
-```
-
-The connector calls this action “Turn on/opens/presses”; Home Assistant's `HassTurnOn` handler maps a button specifically to `button.press`. It does not energize equipment directly. Synthetic tests exercise that installed HA intent handler, durable release, repeated release, one-room scope, failure readback and independent auxiliary manual storage. This verifies the implementation path, not live exposure or end-to-end access in a particular home. After installation and explicit exposure, rediscover both entities and the current connector schema, then test an authorized release with readback. Missing/ambiguous entities, service errors or a readback other than Schedule mean restoration has not been verified; never substitute a broad area command or controller toggle.
+Home Assistant's `HassTurnOn` handler maps a button specifically to `button.press`. It does not energize equipment directly. Synthetic tests exercise that installed HA intent handler, durable release, repeated release, one-room scope, failure readback and independent auxiliary manual storage. This verifies the implementation path, not live exposure or end-to-end access in a particular home. After installation and explicit exposure, rediscover both entities and the current connector schema, then test an authorized release with readback. Missing/ambiguous entities, service errors or a readback other than Schedule mean restoration has not been verified; never substitute a broad area command or controller toggle.
 
 For a future supervised experiment, restoration may release the room Hold at the agreed time. Manual auxiliary ownership is a separate decision and remains untouched by this action. Do not assume a scheduled remote task replaces local temperature protection or that an unconfigured MCP exposure is available.
 

@@ -98,6 +98,6 @@ Optional [Apple Home room fan controls](docs/homekit-room-fans.md) expose separa
 
 Run core tests with `python -m unittest discover -s tests -v`. Native tests use Python 3.14 and the [reviewed Home Assistant version](requirements/homeassistant/requirements.txt). Follow [CONTRIBUTING](CONTRIBUTING.md) for setup and [release records](docs/home-assistant-releases/) for compatibility results. Field capacity, sensor placement, network reliability and physical compressor operation still need live validation.
 
-The standalone CLI and container retain their file-configuration compatibility; they do not install the native house-specific electrical guard. Regenerate installed HA packages for this version: the generated watchdog now uses a separate auxiliary-authorization helper. Do not pair a new worker with an old generated watchdog. The configuration guide explains the house/generic dynamic-stop distinction.
+The standalone CLI and container retain their file-configuration compatibility; they do not install the native installation-specific electrical guard. Regenerate installed HA packages for this version: the generated watchdog now uses a separate auxiliary-authorization helper. Do not pair a new worker with an old generated watchdog. The configuration guide explains the house/generic dynamic-stop distinction.
 
 MIT licensed.

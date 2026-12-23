@@ -12,7 +12,7 @@ allows aliases, explicit acquisition time and operating-state qualification:
 ```json
 {
   "entity_id": "climate.shared_head",
-  "source": "office_desk_probe",
+  "source": "example_external_probe",
   "attribute": "current_temperature",
   "offset_f": 0
 }

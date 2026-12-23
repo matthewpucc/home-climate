@@ -1,7 +1,7 @@
 # Raw replay archive pilot
 
 Disabled unless `/config/home_climate_archive.json` exists and contains
-`"enabled": true`. Example keys (paths must be local, use dedicated secrets):
+`"enabled": true`. Illustrative keys and private-network addresses (use your own verified local addresses, local paths, and dedicated secrets):
 
 ```json
 {
@@ -40,7 +40,7 @@ are unchanged. Make a verified copy of legacy history independently before
 changing those paths. Older deduplicated observations cannot be made into raw
 ticks retroactively.
 
-Packets are read by the suspended nasy-boy collector using a dedicated
+Packets are read by an independently configured collector using a dedicated
 connection. Published NAS batches are immutable and acknowledgment verifies
 the exact ID range and payload hash. The archive is append-only in this pilot;
 retain two years and keep a separate recoverable copy.

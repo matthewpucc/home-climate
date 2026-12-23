@@ -25,7 +25,7 @@ For example, this **Room profiles and weekly schedules** edit changes a base pro
 ```json
 {
   "office": {
-    "profile": {"target_f": 71, "low_f": 69, "high_f": 73, "priority": 1}
+    "profile": {"target_f": 70, "low_f": 68, "high_f": 72, "priority": 1}
   }
 }
 ```
@@ -36,41 +36,21 @@ Editing `profile` merges its fields. Supplying `schedules` replaces that room's 
 {
   "name": "Workday comfort",
   "weekdays": [0, 1, 2, 3, 4],
-  "start": "08:00",
-  "end": "18:00",
-  "target_f": 71,
-  "low_f": 70,
-  "high_f": 73,
+  "start": "09:00",
+  "end": "17:00",
+  "target_f": 70,
+  "low_f": 68,
+  "high_f": 72,
   "priority": 2,
   "comfort_enabled": true
 }
 ```
 
-Weekdays are Monday `0` through Sunday `6`; omission means every day. Times use the configured timezone, `America/Los_Angeles` for the house baseline. An overnight period belongs to its starting day. Its start is inclusive and end exclusive. An all-day period uses `start: "00:00"`, `end: "00:00"` and `all_day: true`. Conflicting weekly overlaps are rejected; identical overlaps are allowed. The base profile covers any unscheduled interval, so inspect that profile rather than assuming a gap means Off. DST changes follow local time.
+Weekdays are Monday `0` through Sunday `6`; omission means every day. Times use the configured timezone. An overnight period belongs to its starting day. Its start is inclusive and end exclusive. An all-day period uses `start: "00:00"`, `end: "00:00"` and `all_day: true`. Conflicting weekly overlaps are rejected; identical overlaps are allowed. The base profile covers any unscheduled interval, so inspect that profile rather than assuming a gap means Off. DST changes follow local time.
 
-## Default weekly profiles
+## Weekly profiles
 
-These are defaults, not a reading of the installed configuration. High comfort uses priority 2, medium/default comfort 1, and Primary sleep retains priority 10. Protection severity is separate from comfort priority.
-
-| Room / period | Target and band, °F | Behavior |
-| --- | --- | --- |
-| Office, weekdays 08:00–18:00 | 71; 70–73 | High comfort |
-| Office, other times | 67–73 | Limits-only; base comfort profile is 71 / 69–73 |
-| Entertainment, weekday-start 16:30–02:00 | 70; 69–72 | High comfort |
-| Entertainment, weekday daytime | 68–73 | Limits-only; Monday begins at 03:00 after Sunday's comfort |
-| Entertainment, weekend-start 09:00–03:00 | 70; 68–73 | Medium comfort |
-| Entertainment, Saturday 02:00–09:00 / Sunday 03:00–09:00 | 67–74 | Limits-only |
-| Guest, weekday-start 17:00–01:00 | 70; 69–73 | Medium comfort |
-| Guest, weekday daytime to 17:00 | 68–73 | Limits-only; starts 09:00 Tuesday–Friday and 10:00 Monday |
-| Guest, weekend 10:00–22:00 | 70; 69–73 | Medium comfort |
-| Guest, other times | 68–74 | Limits-only, including Saturday 01:00–10:00 and Sunday overnight through Monday 10:00 |
-| Primary, 22:00–05:00 | 68; 67–69 | Sleep comfort, fan 60% |
-| Primary, 05:00–09:00 | 69; 67–70 | Morning comfort, fan 60% |
-| Primary, 09:00–22:00 | 67–70 | Limits-only; scheduled fan 0%, raised to the purifier minimum (default 20%) |
-| Living, cool-season 07:00–22:00 | 69; 68–72 | Comfort |
-| Living, cool-season 22:00–07:00 | 66–75 | Limits-only |
-| Living, warm-season 07:00–22:00 | 71; 69–73 | Comfort |
-| Living, warm-season 22:00–07:00 | 68–75 | Limits-only |
+The prepopulated policy is a starting point, not a description of an installed home. Inspect the resolved profiles and weekly periods in **Configure**; customize them for your own occupancy, comfort preferences, and local time zone. A higher priority favors that comfort request in arbitration; protection severity is independent of comfort priority. The example above is illustrative, not a prescribed schedule.
 
 Use a room climate card and its desired-temperature number for a target/range adjustment. Edits normally create **Temporary**, ending at that room's next scheduled profile change. Select **Hold** to retain the current desired temperature and range across schedule boundaries and normal restarts until explicitly selecting **Schedule**. Edits made in Hold stay in Hold. Selecting Temporary instead restores its ordinary room-specific expiry. A room with no scheduled transitions has no Temporary expiry; this legacy behavior does not silently become the new Hold mode.
 
@@ -84,9 +64,9 @@ The **Purifier speeds and room overrides** object defaults to:
 {"minimum_percentage": 20, "living_percentage": 100}
 ```
 
-During active automated control, the ordinary Primary, Guest, Office and Entertainment purifiers run at least `minimum_percentage`. Their existing scheduled, conditioning and transfer rules can request a higher speed. Primary therefore retains 60% from 22:00 through 09:00; a zero scheduled speed during the day becomes the default 20% minimum. Both values must be finite numbers from 0 through 100, and `living_percentage` must be at least `minimum_percentage`. A zero minimum preserves ordinary strategy-driven Off behavior. A partial edit retains the other saved value.
+During active automated control, ordinary purifiers run at least their configured minimum. Scheduled, conditioning and transfer rules can request a higher speed; a zero scheduled speed may still be raised to the configured minimum. Both values must be finite numbers from 0 through 100, and `living_percentage` must be at least `minimum_percentage`. A zero minimum preserves ordinary strategy-driven Off behavior. A partial edit retains the other saved value.
 
-Office and Entertainment now use [named, device-specific airflow profiles](directed-airflow.md). Office's Office-facing 100–190° sweep remains provisional; Entertainment has only a supported local circulation profile with an explicitly accepted fixed outlet. Optional `purifiers.airflow_profiles` edits adjust known endpoints and calibration status. Entertainment's `calibration_key` is a commissioning declaration pinned privately to its registered device; replacement requires verified recalibration and a new key. The native guarded adapter acknowledges reported sweep/oscillation settings, plus Office's switchable outlet, before transfer-dependent boosts; an unsupported backend retains the purifier minimum. Generic and legacy fan rules do not opt in automatically.
+Supported [named, device-specific airflow profiles](directed-airflow.md) distinguish transfer and local-circulation patterns. Optional `purifiers.airflow_profiles` edits adjust known endpoints and calibration status. A fixed-outlet profile's `calibration_key` is a commissioning declaration pinned privately to its registered device; replacement requires verified recalibration and a new key. The native guarded adapter acknowledges reported sweep/oscillation settings and, for a switchable outlet, direction feedback before transfer-dependent boosts; an unsupported backend retains the purifier minimum. Generic and legacy fan rules do not opt in automatically.
 
 The optional, separately bound Living purifier uses `living_percentage` throughout active automated control; its default is 100%. Saving that setting does not create a device binding. It remains saved even when no Living purifier is bound. These settings apply to ordinary purifiers only: they never authorize the auxiliary heater or its fan alias and do not change auxiliary reserve, manual-ownership or shutdown checks.
 
@@ -103,8 +83,8 @@ Home Climate. This is the automatic baseline, not an exact speed or a cap.
 Changing it saves immediately, survives restart, and wakes the controller without
 a reload. Automatic operation requests the higher of the room minimum and the
 existing schedule/thermal request. A minimum of **0% allows Off** when nothing
-else requests airflow; it does not force Off. For example, a Primary minimum of
-0% still permits its Sleep schedule to request 60%.
+else requests airflow; it does not force Off. For example, a room minimum of
+0% still permits that room's schedule to request a higher speed.
 
 The separate **purifier speed override** remains an exact override, with higher
 priority than both the minimum and automatic demand. Resume automatic clears only
@@ -169,13 +149,13 @@ hold a requested speed independently for each room. For example:
 {
   "minimum_percentage": 20,
   "living_percentage": 100,
-  "room_overrides": {"office": 70, "entertainment": 70}
+  "room_overrides": {"office": 35, "guest": 50}
 }
 ```
 
-This requests 70% for only Office and Entertainment throughout active control,
+This illustrative override requests only the two selected roles' specified speeds throughout active control,
 including subsequent decisions, schedule changes and missing room probes.
-Primary and Guest keep their existing speeds. The room override replaces both
+Other rooms keep their existing speeds. The room override replaces both
 the ordinary baseline and any scheduled or thermal speed request for that room;
 it is independent of temperature Hold. The ordinary fan's supported speed steps
 still apply, rounding upward when the exact requested percentage is unavailable.
@@ -212,28 +192,28 @@ automatic behavior.
 
 ## Seasonal and auxiliary defaults
 
-The **Seasonal comfort selection** object defaults to:
+The **Seasonal comfort selection** object includes these fields (illustrative values):
 
 ```json
 {
   "enabled": true,
   "average_seconds": 1800,
-  "cool_below_f": 59,
-  "warm_above_f": 61,
+  "cool_below_f": 57,
+  "warm_above_f": 63,
   "initial_profile": "cool"
 }
 ```
 
-The selected profile changes only after sufficient qualified averaging coverage. It changes to warm above 61°F and cool below 59°F, retaining its previous value at or between the thresholds. The last profile persists; after restart averaging evidence rebuilds. First startup uses `initial_profile`. Source-specific histories prevent a local/weather handover from becoming an unexplained mixed-location average. A qualified weather fallback requires actual observation-time evidence; forecast data is not a current physical observation. Missing data retains the profile and reports degradation. Freeze protection remains a separate decision.
+The selected profile changes only after sufficient qualified averaging coverage. It changes to warm above the configured warm threshold and cool below the configured cool threshold, retaining its previous value at or between the thresholds. The last profile persists; after restart averaging evidence rebuilds. First startup uses `initial_profile`. Source-specific histories prevent a local/weather handover from becoming an unexplained mixed-location average. A qualified weather fallback requires actual observation-time evidence; forecast data is not a current physical observation. Missing data retains the profile and reports degradation. Freeze protection remains a separate decision.
 
 Seasonal alternatives are full profile objects under `seasonal_profiles`, keyed by `cool` or `warm`, on the base room or a scheduled period. They are not partial field overrides. See [outdoor source wiring](outdoor-sources.md).
 
-The **Auxiliary comfort and peak hours** defaults are:
+The **Auxiliary comfort and peak hours** object includes these fields (illustrative values; use your actual tariff window):
 
 ```json
 {
-  "peak_start": "17:00",
-  "peak_end": "21:00",
+  "peak_start": "16:00",
+  "peak_end": "20:00",
   "peak_deficit_f": 1,
   "urgent_deficit_f": 2,
   "peak_wait_seconds": 900,
@@ -243,9 +223,9 @@ The **Auxiliary comfort and peak hours** defaults are:
 }
 ```
 
-During peak hours, assistance requires the configured deficit/wait without meaningful recovery, or the deeper urgent deficit without the full wait. Missing trend evidence is unknown, not proof of no recovery. Peak auxiliary heat stops the configured margin inside the band. Off-peak assistance does not inherit the peak 1°F/15-minute prerequisite. The Living head remains a normal arbitration participant, and all equipment timing constraints remain.
+During peak hours, assistance requires the configured deficit/wait without meaningful recovery, or the deeper urgent deficit without the full wait. Missing trend evidence is unknown, not proof of no recovery. Peak auxiliary heat stops the configured margin inside the band. Off-peak assistance does not inherit the peak 1°F/15-minute prerequisite. The head serving the auxiliary-heated room remains a normal arbitration participant, and all equipment timing constraints remain.
 
-The house baseline programs the automated auxiliary's thermostat to 80°F; this is not a room target and does not override room stopping rules. Normal admission uses reserve and corroborating supply signals, not software watt ceilings. Read [auxiliary supply and recovery](auxiliary-supply-policy.md) before changing control.
+The native policy programs the automated auxiliary's thermostat to its 80°F appliance target; this is not a room target and does not override room stopping rules. Normal admission uses reserve and corroborating supply signals, not software watt ceilings. Read [auxiliary supply and recovery](auxiliary-supply-policy.md) before changing control.
 
 An ordinary heater-only hold permits fan-only operation only after proved native Off, low dedicated load and recovered reserve/supply. This allows circulation during the ordinary 60-second heat rearm interval. A real shutdown fault, owned cutoff, unresolved job or legacy cooldown still blocks the fan exception; low reserve under automated ownership keeps the whole unit Off.
 
@@ -257,14 +237,14 @@ Private wiring lives at `/config/home_climate_bindings.json`, outside `custom_co
 
 The `fans` section still requires `primary`, `guest`, `office` and `entertainment`. It optionally accepts `living`, which must identify a separate ordinary purifier. For example, merge `"living": "fan.living_purifier"` into that section while retaining its four existing roles. This is a synthetic entity ID: use the verified device's actual ID. Do not bind a fan alias of the auxiliary heater or another configured climate device. Entity names alone cannot establish physical independence. Native setup rejects a known shared device identity with the auxiliary. Activating a configured positive purifier minimum also requires both entities to have distinct HA device-registry identities when an auxiliary heater is configured; missing identity evidence inhibits that fan's activation. Verify the actual registry mapping rather than inventing one. Missing `living` leaves that purifier unmanaged; no ID is inferred. A wiring change requires the integration's normal reload and readiness checks before ordinary control resumes.
 
-Existing room sensor-ID lists still work. Explicit descriptors support source identity, attribute-based temperatures and qualified observations. This synthetic example assigns a head's external room probe to Office:
+Existing room sensor-ID lists still work. Explicit descriptors support source identity, attribute-based temperatures and qualified observations. This synthetic example describes a head's external room probe:
 
 ```json
 {
   "entity_id": "climate.shared_head",
   "attribute": "current_temperature",
   "unit": "°F",
-  "source": "office_desk_probe",
+  "source": "example_external_probe",
   "offset_f": 0,
   "report_on_change": false
 }
@@ -272,7 +252,7 @@ Existing room sensor-ID lists still work. Explicit descriptors support source id
 
 Place that descriptor in the appropriate `rooms` list. Verify its actual units, physical location and reporting behavior; do not infer these from the entity name. Optional `observation_time_entity` binds a sensor containing the physical measurement timestamp. Optional `require_active_entity` binds a fan/switch whose active state is required for that probe to qualify. Do not invent timestamps or turn a device on merely to manufacture freshness.
 
-Use the same `source` for aliases of one physical probe. Aliases count once, and a physical source cannot be assigned to different rooms. The shared head's probe on the Office desk belongs only to Office; Entertainment still needs its own measurement. Living's internal heat-pump probe remains outside normal fusion pending its planned comparison. Other externally located head probes may be normal inputs when correctly mapped. Do not double-apply a correction already made in the equipment.
+Use the same `source` for aliases of one physical probe. Aliases count once, and a physical source cannot be assigned to different rooms. A shared head's external probe belongs only to the room where it is physically located; the other served rooms still need their own measurements. An unqualified internal equipment probe stays outside normal fusion until independently validated. Other externally located head probes may be normal inputs when correctly mapped. Do not double-apply a correction already made in the equipment.
 
 Descriptors declare physical identity and location; Home Climate cannot inspect the actual installation to verify those declarations. Without an acquisition timestamp, a changed fresh temperature report can support a trend, but repeated unchanged HA cache writes do not establish new physical observations. The actual weather fallback's observation-time binding remains a deployment check.
 

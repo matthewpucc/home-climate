@@ -1,6 +1,6 @@
 # Contributing
 
-Use synthetic entity IDs and snapshots in issues, tests, examples, and pull requests. Do not commit HA tokens, exported live states, personal mappings, or generated local packages.
+Use synthetic entity IDs and snapshots in issues, tests, examples, and pull requests. Do not commit HA tokens, exported live states, personal mappings, or generated local packages. Keep public-facing documentation and release notes generic: avoid private host or connector names, weather-station identifiers, household layout or device placement, occupancy schedules, local commissioning dates, and measured installation-specific calibration. Use illustrative values in examples and distinguish them from shipped defaults. Record actual installed policy, commissioning and acceptance evidence privately.
 
 ## Architecture
 

@@ -7,18 +7,7 @@ does not claim that fan-only circulation cools a room, satisfy temperature deman
 or remove heat-pump calls. No occupancy or instantaneous motor-bearing sensor is
 inferred.
 
-| Device role | Profile | Native sweep | Outlet / oscillation | Evidence |
-| --- | --- | --- | --- | --- |
-| Office | `toward_entertainment` | 43–75° (center 59°, span 32°) | Forward / On | Accepted actual sweep; the nominal lower request was 44° |
-| Office | `toward_office` | 100–190° (center 145°, span 90°) | Forward / On | **Provisionally accepted; physical calibration pending** |
-| Entertainment | `entertainment_circulation` | 100–190° (center 145°, span 90°) | Normal fixed outlet / On | Accepted after base repositioning; local circulation only |
-
-These are different device-specific profiles. No Office-facing profile is known
-for the Entertainment purifier, and none is inferred from the Office device,
-180° inversion, or reverse outlet. Historical 70%/80% comfort observations do not
-change the existing 60% policy speed.
-Entertainment sits against the wall at the room edge: the accepted sweep rotates
-its normal outlet across that room. Neither device is ever commanded to reverse.
+Each profile describes a supported sweep and its evidence status. Treat aim and calibration values as installation-specific: measure them at the bound device, retain provisional status where evidence is incomplete, and do not infer a transfer route from a local circulation sweep. An outlet direction or a nominal 180° inversion does not prove the physical sweep. The built-in policy exposes its known profiles in Configure; inspect and independently verify those before enabling directional operation. The controller does not issue reverse commands.
 
 ## Selection and speed
 
@@ -58,9 +47,8 @@ Direction-dependent operation requires the native Home Climate adapter and an
 explicitly registered, independent `hass_dyson` purifier fan. Both outlet modes
 require speed and oscillation capability, the atomic
 `hass_dyson.set_oscillation_angles` service, and fresh angle/oscillation feedback.
-Office uses `switchable`: direction capability, `fan.set_direction`, and a real
-Forward acknowledgement are additionally required. Entertainment uses an explicit
-`calibrated_fixed` exception for its accepted local sweep. It does not require or
+A `switchable` outlet requires direction capability, `fan.set_direction`, and a real
+Forward acknowledgement. A `calibrated_fixed` exception is allowed only for an explicitly accepted local sweep. It does not require or
 send an outlet-direction command, and a synthetic `direction: forward` attribute
 is never treated as physical evidence. Missing direction capability alone never
 enables this exception. Heater aliases and duplicate physical bindings are rejected.
@@ -104,8 +92,7 @@ The adapter contract was inspected against
 [hass-dyson services at 0.38.0](https://github.com/cmgrayb/hass-dyson/blob/da351525e1650a40abd25bd9cc3d857fb5abdd7c/custom_components/hass_dyson/services.py#L151-L162),
 [the atomic angle implementation](https://github.com/cmgrayb/hass-dyson/blob/da351525e1650a40abd25bd9cc3d857fb5abdd7c/custom_components/hass_dyson/device.py#L3484-L3539),
 and [its fan feedback attributes](https://github.com/cmgrayb/hass-dyson/blob/da351525e1650a40abd25bd9cc3d857fb5abdd7c/custom_components/hass_dyson/fan.py#L683-L740).
-Integer endpoint validation supports the actual 43° lower endpoint even though
-the integration's UI uses 5° increments.
+Integer endpoint validation supports compatible device feedback even when an integration's UI uses coarser increments.
 
 ## Configuration and migration
 
@@ -117,9 +104,7 @@ thermal route; aim changes are staged at that overridden baseline. Zero holds
 Off without new aim commands. Clearing the override restores the original
 minimum and direction-dependent boosts.
 
-House policy changes its former two fixed Entertainment-to-Office fan rules to
-the profiles above. Purifier minimums, the 60% configured boost, unrelated fan
-rules, auxiliary policy, HVAC policy, and protection settings are preserved.
+The built-in policy migrates supported fixed transfer rules to named profiles. Purifier minimums, configured boosts, unrelated fan rules, auxiliary policy, HVAC policy, and protection settings are preserved.
 No new physical IDs are inferred and no private bindings need to be published.
 
 Generic schema-v2 users opt in per fan with `strategy: "directed"` and an
@@ -145,8 +130,7 @@ unexpected outlet capability, corrupt/unwritable storage, or absent commissionin
 withholds directional control and leaves ordinary purification available.
 An independent durable commissioning ledger is saved before the pin; losing
 either record cannot silently recommission an existing key.
-The built-in Entertainment declaration uses `entertainment_purifier`; generic
-users must supply their own verified declaration. Private physical identifiers
+The built-in policy exposes its fixed-outlet declaration; generic users must supply their own verified declaration. Private physical identifiers
 are not included in examples or airflow diagnostics. Preserve both HA calibration
 records when restoring an installation. Losing both records is indistinguishable
 from first commissioning even if other HA data remains, and discards these
@@ -154,13 +138,11 @@ identity protections; deleting them is not a repair. A crash or failed pin save
 after the ledger save likewise requires restoring consistent records before
 directional control can resume.
 After a replacement or physical recalibration, explicitly verify the sweep and
-choose a new calibration key. For house policy this is supported inside
-`airflow_profiles.entertainment.entertainment_circulation`, for example
-`"calibration_key": "entertainment_purifier_recalibrated"`. Changing the key is
+choose a new calibration key. For the built-in policy, edit the known fixed-outlet profile in `airflow_profiles` and assign a new unique key. Changing the key is
 a commissioning declaration, not an automatic recovery action.
 
 After later physical calibration, adjust only known profile endpoints/status
-through Configure → purifier settings, for example:
+through Configure → purifier settings. This is a synthetic schema example, not a recommended or measured sweep:
 
 ```json
 {
@@ -169,8 +151,8 @@ through Configure → purifier settings, for example:
   "airflow_profiles": {
     "office": {
       "toward_office": {
-        "lower_angle": 100,
-        "upper_angle": 190,
+        "lower_angle": 90,
+        "upper_angle": 160,
         "calibration": "provisional"
       }
     }
@@ -179,16 +161,13 @@ through Configure → purifier settings, for example:
 ```
 
 Change `calibration` to `verified` only after checking physical aim. Unspecified
-known endpoints retain their accepted defaults. This editor cannot fabricate a
-new Entertainment-to-Office route or change device wiring.
+known endpoints retain their accepted defaults. This editor cannot fabricate an additional transfer route or change device wiring.
 
 ## Later rollout
 
-This PR is code and CI only; it does not deploy or send equipment commands.
-After a separately authorized release/install, first inspect the shadow plan
+Installing a release does not authorize equipment experiments. First inspect the shadow plan
 and profile metadata, confirm each bound fan's independent registry identity,
-then supervise minimum-speed sweep acknowledgement (and Office outlet feedback) before allowing a
-direction-dependent boost. Check both Office sweeps physically, especially the
-provisional Office-facing sector, and recheck Entertainment after any base move.
+then supervise minimum-speed sweep acknowledgement (and switchable-outlet feedback) before allowing a
+direction-dependent boost. Check each sweep physically, especially provisional sectors, and recheck a device after moving its base.
 Keep HVAC demand visible during comfort airflow, and use ordinary room outcomes
 to assess benefit rather than treating an acknowledged angle as proof of cooling.

@@ -1,4 +1,5 @@
-# Optional standalone/import example. Native HA users can configure everything
+# Synthetic standalone/import example with illustrative schedules, not installed settings.
+# Native HA users can configure everything
 # through Settings > Devices & services > Home Climate > Configure.
 # All stored temperatures and deltas use Fahrenheit; HA forms use your local units.
 schema_version = 2
@@ -80,18 +81,18 @@ fan_percentage = 0
 
 # Daily schedule, using HA's timezone during connected operation.
 [[rooms.room_b.schedules]]
-name = "Sleep"
-start = "22:00:00"
-end = "05:00:00"
-target_f = 68
+name = "Example overnight"
+start = "23:00:00"
+end = "06:00:00"
+target_f = 69
 half_band_f = 1
-priority = 10
-fan_percentage = 60
+priority = 3
+fan_percentage = 30
 
 [[rooms.room_b.schedules]]
-name = "Morning"
-start = "05:00:00"
-end = "09:00:00"
+name = "Example morning"
+start = "06:00:00"
+end = "08:00:00"
 target_f = 69.5
 low_f = 66
 high_f = 70

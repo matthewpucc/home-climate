@@ -6,7 +6,7 @@ advisory until validated against independent observations; the deterministic
 controller remains the operating baseline.
 
 This document prepares experiments. It does not arm an automation or authorize an
-active overnight run. The earlier overnight trial remains canceled. Each active
+active overnight run. Each active
 run requires an approved plan, current readiness, locally enforced bounds and an
 explicit end state. Passive read-only analysis can continue without operating
 equipment or silently changing policy.
@@ -15,7 +15,7 @@ equipment or silently changing policy.
 
 | Question | Useful comparison | Major confounders |
 | --- | --- | --- |
-| How long can Living coast within its band? | Time from a known inside-band starting state to a preemptive boundary, with both local heat sources inactive | Outdoor temperature/trend, windows, sun, occupancy, adjacent rooms, ventilation, sensor lag |
+| How long can a room coast within its band? | Time from a known inside-band starting state to a preemptive boundary, with both local heat sources inactive | Outdoor temperature/trend, windows, sun, occupancy, adjacent rooms, ventilation, sensor lag |
 | How quickly can the heat pump recover a room? | Qualified temperature response and circuit energy during a known shared-system direction | Other heads using capacity, equipment timers, setpoint strategy, defrost, source placement |
 | When does auxiliary assistance earn its energy cost? | Matched heat-pump-only and assisted episodes under comparable starting conditions | Different room deficits/weather, shared cooling demand, battery charging, unrelated loads |
 | When is a reported auxiliary Off electrically corroborated? | Command dispatch, native Off, dedicated-meter observation/receipt, relay state | Meter averaging/report cadence, cached values, fan power, optimistic feedback, scrape resolution |
@@ -81,8 +81,7 @@ An active experiment plan must supply the following fields before arming:
 | End state | Explicit final device settings and ownership, including exceptions for manual takeover |
 
 Use the currently approved room limits, not an unimplemented schedule or a stale
-snapshot. The Primary ceiling discussed for the first supervised session was
-71°F; it is not an automatically authorized limit for all future nights. Choose
+snapshot. A previously approved ceiling is not an automatically authorized limit for future runs. Choose
 and validate preemptive margins for each run. A thermostat limit cannot guarantee
 the temperature at a different room probe.
 
@@ -150,12 +149,12 @@ minimum Off and shared-mode timers. Distinguish a head reporting Heat from actua
 capacity delivery. Repeat under comparable conditions before assigning a stable
 recovery rate.
 
-### Stage 3 — passive Living coast
+### Stage 3 — passive room coast
 
-Begin from a documented point inside Living's active band. Confirm both local
+Begin from a documented point inside the selected room's active band. Confirm both local
 heat sources inactive with the applicable evidence. Let other rooms cool only
 when they already need it and shared-system constraints permit; do not create an
-artificial cooling load to make Living drift faster.
+artificial cooling load to make the selected room drift faster.
 
 End before the approved lower/upper excursion limit. If the run ends for time,
 manual intervention or another abort before crossing, record it as a censored
@@ -173,7 +172,7 @@ outdoor conditions.
 ### Stage 5 — auxiliary contribution and energy
 
 Use ordinary demand to compare qualified heat-pump-only and assisted episodes.
-Where appropriate, observe auxiliary-only Living heat while the shared system
+Where appropriate, observe auxiliary-only room heat while the shared system
 cools other rooms. Do not simultaneously force unnecessary heating and cooling
 for a benchmark. Preserve the current reserve policy under automatic ownership;
 manual takeover is not an experimental shortcut around it.
