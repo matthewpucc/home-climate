@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.56
+
+- Keep Home Assistant backups running if the optional thermal-history snapshot refresh fails or times out. Preserve the previous verified snapshot and surface a persistent warning until a refresh succeeds.
+
 ## 0.9.55
 
 - Treat disabled auxiliary heat as a manual handoff: Home Climate stops monitoring or operating the heater and its power supply, without sending a final Off or restoring power. Saved incidents remain dormant until auxiliary automation is re-enabled. Independent heat-pump startup and handoff no longer wait for parked heater feedback.
