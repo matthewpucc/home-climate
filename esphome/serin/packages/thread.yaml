@@ -1,0 +1,11 @@
+network:
+  enable_ipv6: true
+
+openthread:
+  device_type: MTD
+  tlv: ${thread_dataset}
+
+api:
+  encryption:
+    key: ${node_api_key}
+  reboot_timeout: 0s
