@@ -8,6 +8,8 @@ A Home Assistant integration for a shared heat-pump system, room fans and a batt
 
 Check the published release and installed version separately; this guide does not establish release availability or passed live acceptance.
 
+The repository includes a receive-only Serin ESPHome lab profile in `esphome/serin/`. It is separate from the Home Assistant integration and add-on.
+
 ## Install and inspect
 
 Use the [installation guide](docs/hacs.md) to add this repository through Home Assistant **Settings → Marketplace** (HA 2026.11+), or install the release ZIP.

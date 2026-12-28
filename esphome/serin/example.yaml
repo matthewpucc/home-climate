@@ -1,0 +1,11 @@
+# Synthetic lab identity. Use a separate key per node and an isolated dataset.
+substitutions:
+  node_name: serin-example
+  friendly_name: Serin Example
+  node_api_key: !secret example_api_key
+  thread_dataset: !secret example_thread_dataset
+
+packages:
+  board: !include packages/nanoc6.yaml
+  transport: !include packages/thread.yaml
+  receiver: !include packages/cn105-rx.yaml

@@ -1,0 +1,18 @@
+# Passive bench input. Another endpoint must generate the traffic.
+# Count received bytes only. No packet contents, state inference or TX.
+uart:
+  id: cn105_rx
+  rx_pin: GPIO2
+  baud_rate: 2400
+  data_bits: 8
+  parity: EVEN
+  stop_bits: 1
+  debug:
+    direction: RX
+    dummy_receiver: true
+    after:
+      bytes: 64
+      timeout: 50ms
+    sequence:
+      - lambda: |-
+          ESP_LOGD("serin.rx", "Received %u bytes", static_cast<unsigned>(bytes.size()));
