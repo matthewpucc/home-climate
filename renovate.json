@@ -1,0 +1,57 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["github-actions", "custom.regex"],
+  "automerge": false,
+  "github-actions": {
+    "pinDigests": true
+  },
+  "packageRules": [
+    {
+      "description": "Leave runner images and Python test versions under project control.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["github-runner", "uses-with"],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Keep the Serin ESPHome minimum, CI install and documented install in sync.",
+      "managerFilePatterns": [
+        ".github/workflows/serin.yml",
+        "esphome/serin/packages/nanoc6.yaml",
+        "esphome/serin/README.md"
+      ],
+      "matchStrings": [
+        "(?:esphome==|min_version:\\s*)(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "esphome",
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the ESP-IDF framework pin, configuration check and lab documentation together.",
+      "managerFilePatterns": [
+        "esphome/serin/packages/nanoc6.yaml",
+        "esphome/serin/tests/validate.py",
+        "esphome/serin/README.md"
+      ],
+      "matchStrings": [
+        "(?:type: esp-idf\\s+version: |\\[\"framework\"\\]\\[\"version\"\\] == \"|ESP-IDF )(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "espressif/esp-idf",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Propose changes to the CN105 review reference without importing the driver.",
+      "managerFilePatterns": ["esphome/serin/tests/cn105-reference.txt"],
+      "matchStrings": ["^(?<currentDigest>[a-f0-9]{40})\\s*$"],
+      "depNameTemplate": "MitsubishiCN105ESPHome",
+      "packageNameTemplate": "https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome",
+      "datasourceTemplate": "git-refs",
+      "currentValueTemplate": "main"
+    }
+  ]
+}
