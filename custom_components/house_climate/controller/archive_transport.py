@@ -12,6 +12,7 @@ import sqlite3
 import ssl
 from threading import Thread
 
+from .decision_archive import DecisionArchive
 from .replay_archive import Capture, Spool
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +66,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed():
             return self.reply(403)
+        if self.path in ("/v1/decisions", "/v1/decisions/retired") and self.server.decisions:
+            try:
+                data = self.server.decisions.batch(self.path.endswith("/retired"))
+            except (OSError, ValueError, sqlite3.Error):
+                return self.reply(503)
+            return self.reply(200, data) if data else self.reply(204)
         if self.path != "/v1/batch":
             return self.reply(404)
         try:
@@ -82,7 +89,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.reply(403)
-        if self.path != "/v1/ack":
+        decisions = self.path in ("/v1/decisions/ack", "/v1/decisions/retired/ack")
+        if self.path != "/v1/ack" and not (decisions and self.server.decisions):
             return self.reply(404)
         values = self.headers.get_all("Content-Length", [])
         if (self.headers.get("Transfer-Encoding") is not None or len(values) != 1
@@ -96,6 +104,9 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeError, ValueError):
             return self.reply(400)
         try:
+            if decisions:
+                accepted = self.server.decisions.ack(receipt, self.path.endswith("/retired/ack"))
+                return self.reply(204 if accepted else 409)
             db = self.server.spool.connect()
             try:
                 accepted = self.server.spool.ack(db, receipt)
@@ -134,6 +145,10 @@ class ArchiveRuntime:
         # The archive database can contain private sensor/config values.
         spool_path.chmod(0o600)
         server = RestrictedServer((bind,port), Handler)
+        server.decisions = None
+        if settings.get("decision_export") is True:
+            server.decisions = DecisionArchive(spool_path.with_name("house_climate_thermal.sqlite"),
+                                               settings.get("reclaim_decisions") is True)
         server.peer, server.tls, server.bearer, server.spool = peer, tls, "Bearer "+token, spool
         try:
             version = json.loads((Path(__file__).resolve().parent.parent / "manifest.json").read_text())["version"]

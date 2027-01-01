@@ -7,6 +7,11 @@ The existing 22:00–09:00 experiment restriction remains unchanged. Passive
 recording can continue overnight. Only one Home Climate runtime is currently
 supported by the integration.
 
+With [decision export](decision-archive.md) enabled, PostgreSQL holds the
+long-term decision record. SQLite retains pending and recent decisions. This
+overrides the normal decision expiry rules below. Local lookback does not
+fetch remote records.
+
 ## What is recorded
 
 - Allowlisted controller decision snapshots: room/source evidence, active comfort
