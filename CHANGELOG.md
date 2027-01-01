@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Retry the thermal recorder space check after a SQLite checkpoint when the journal alone pushes usage over budget. Include capacity counters in diagnostics. Existing retention, snapshot and control behavior are unchanged.
+
 ## 0.9.57
 
 - Generalize Marketplace-facing and technical documentation, examples, and changelog descriptions to avoid unnecessary installation-specific details. No control behavior changes.

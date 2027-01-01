@@ -61,6 +61,7 @@ class ThermalHistory:
     def __init__(self, path, retention=None):
         self.path = Path(path)
         self.retention = retention or Retention()
+        self.capacity = None
         self.db = None
 
     def open(self):
@@ -93,18 +94,40 @@ class ThermalHistory:
             db.close()
             raise
 
+    def _measure_space(self):
+        db = self.db
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        free = db.execute("PRAGMA freelist_count").fetchone()[0]
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        wal = Path(str(self.path)+"-wal")
+        return {"used_bytes": (pages-free)*page_size, "reusable_bytes": free*page_size,
+                "wal_bytes": wal.stat().st_size if wal.exists() else 0,
+                "available_bytes": shutil.disk_usage(self.path.parent).free,
+                "budget_bytes": self.retention.max_bytes}
+
     def _check_space(self):
-        if shutil.disk_usage(self.path.parent).free < self.retention.min_free_bytes:
+        if self.db is None:
+            if shutil.disk_usage(self.path.parent).free < self.retention.min_free_bytes:
+                raise ThermalHistorySpaceError("disk_reserve", "Insufficient free space for thermal history")
+            return
+        usage = self.capacity = self._measure_space()
+        limit = self.retention.max_bytes
+        if (usage["available_bytes"] >= self.retention.min_free_bytes
+                and usage["used_bytes"] < limit <= usage["used_bytes"] + usage["wal_bytes"]):
+            # PASSIVE can leave a reusable high-water file indefinitely. Ask
+            # SQLite once, outside a transaction. Never wait on a pinned reader
+            # or assume the checkpoint succeeded. Keep counting any actual WAL.
+            timeout = self.db.execute("PRAGMA busy_timeout").fetchone()[0]
+            try:
+                self.db.execute("PRAGMA busy_timeout=0")
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            finally:
+                self.db.execute(f"PRAGMA busy_timeout={timeout}")
+            usage = self.capacity = {**self._measure_space(),
+                                     "wal_bytes_before_checkpoint": usage["wal_bytes"]}
+        if usage["available_bytes"] < self.retention.min_free_bytes:
             raise ThermalHistorySpaceError("disk_reserve", "Insufficient free space for thermal history")
-        if self.db is not None:
-            pages = self.db.execute("PRAGMA page_count").fetchone()[0]
-            free = self.db.execute("PRAGMA freelist_count").fetchone()[0]
-            page_size = self.db.execute("PRAGMA page_size").fetchone()[0]
-            wal = Path(str(self.path)+"-wal")
-            size = (pages-free)*page_size + (wal.stat().st_size if wal.exists() else 0)
-        else:
-            size = sum(p.stat().st_size for p in (self.path, Path(str(self.path) + "-wal")) if p.exists())
-        if size >= self.retention.max_bytes:
+        if usage["used_bytes"] + usage["wal_bytes"] >= limit:
             raise ThermalHistorySpaceError("storage_budget", "Thermal history storage budget reached")
 
     def append(self, entry, session, at, regime_metadata, payload):

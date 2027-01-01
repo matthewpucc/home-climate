@@ -1,7 +1,7 @@
 # Durable thermal evidence (stage 2 foundation)
 
 Home Climate records its existing observations in an integration-owned SQLite
-file, `.storage/house_climate_thermal.sqlite`, **not** in HA Recorder. This stage
+file, `.cache/house_climate_thermal.sqlite`, separate from HA Recorder. This stage
 does not issue fan commands, authorize experiments, or implement a learned model.
 The existing 22:00–09:00 experiment restriction remains unchanged. Passive
 recording can continue overnight. Only one Home Climate runtime is currently
@@ -145,6 +145,39 @@ budget. Maintenance remains possible under pressure. Failed cleanup/ingestion
 records an error; ordinary comfort control, manual commands and protective Off
 never depend on storage success. No trial or learner is enabled by this health
 flag. Avoid repeated warning floods while diagnosing prolonged storage errors.
+
+### Diagnosing a storage-budget stall
+
+The recorder checks committed progress independently of raw replay export.
+A successful replay export cannot clear a thermal recording stall. Inspect
+`thermal_storage` in integration diagnostics. Compare `committed_records`,
+`dropped_records`, `error_reason` and `capacity_before_append` across submissions.
+The capacity sample is taken by the writer, outside the HA event loop.
+It can be absent before the first append.
+
+For an older build, use a read-only SQLite connection to the live thermal
+database with its WAL present. Read `PRAGMA page_count`, `PRAGMA freelist_count`
+and `PRAGMA page_size`. Subtract free pages from total pages and multiply by
+page size to obtain `used_bytes`. Compare that with the WAL file length
+(`wal_bytes`) and filesystem free space (`available_bytes`). Never remove,
+copy separately or edit the live journal.
+
+- Below the disk reserve, resolve filesystem pressure first.
+- If used pages alone fit but adding the WAL reaches the limit, the worker
+  attempts one SQLite TRUNCATE checkpoint with zero busy timeout before
+  rejecting the append. A passive checkpoint can leave the file allocated.
+  The worker records `wal_bytes_before_checkpoint`, measures again and honors
+  both limits. A busy reader can defer recovery until another submission.
+- If live pages alone reach the limit, checkpointing cannot help. Existing
+  cleanup still runs before writes when due. Check the oldest decision and
+  observation timestamps against the 30-day window. Unfinished source
+  rollups defer decision expiry. If retained data fills the budget, plan
+  capacity together with the 1 GiB compact snapshot limit before changing
+  either. Do not force expiry or remove the database.
+
+Verify recovery by observing several new commits, stable drop counts and
+a healthy snapshot. A watchdog recovery message requires fresh progress.
+Rolling back the code needs no database conversion.
 
 On shutdown, queued data may be discarded and counted; SQLite work is interrupted
 and the thread join is bounded to two seconds **after equipment shutdown work**.

@@ -39,6 +39,30 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.diagnostics["committed_records"],1)
         self.assertNotIn("not_saved",Path(self.storage.path).read_bytes().decode(errors="ignore"))
 
+    async def test_pressure_isolated_and_writer_recovers(self):
+        from custom_components.house_climate.controller.thermal_history import ThermalHistory
+        original = ThermalHistory._measure_space
+        def at_limit(store):
+            usage = original(store)
+            return {**usage, "used_bytes": usage["budget_bytes"]}
+        self.storage.start()
+        with patch.object(ThermalHistory, "_measure_space", at_limit):
+            self.storage.observe("live", {"mode":"cool"})
+            for _ in range(100):
+                if self.storage.diagnostics["dropped_records"]: break
+                await asyncio.sleep(.01)
+            status = self.storage.diagnostics
+            self.assertEqual(status["error_reason"], "storage_budget")
+            self.assertEqual(status["dropped_records"], 1)
+            self.assertEqual(status["capacity_before_append"]["used_bytes"], 1024**3)
+        self.storage.observe("live", {"mode":"heat"})
+        for _ in range(100):
+            if self.storage.diagnostics["committed_records"]: break
+            await asyncio.sleep(.01)
+        self.assertEqual(self.storage.diagnostics["committed_records"], 1)
+        self.assertEqual(self.storage.diagnostics["status"], "recording")
+        self.assertIsNone(self.storage.diagnostics["error_reason"])
+
     async def test_full_queue_is_nonblocking_and_counted(self):
         for index in range(140): self.storage.observe("live",{"mode":str(index)})
         self.assertEqual(self.storage.diagnostics["queue_depth"],128)

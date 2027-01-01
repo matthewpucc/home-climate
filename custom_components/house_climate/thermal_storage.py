@@ -52,6 +52,7 @@ class ThermalStorage:
         self._last_commit = None
         self._dropped = 0
         self._committed = 0
+        self._capacity = None
         self._closed = False
         self._failed = False
         self._last_payload = None
@@ -61,6 +62,7 @@ class ThermalStorage:
     def diagnostics(self):
         return {"status":"closed" if self._closed else "error" if self._error else "recording" if self._last_commit else "starting",
                 "error":self._error,"error_reason":self._error_reason,"last_commit":self._last_commit,
+                "capacity_before_append":self._capacity,
                 "queue_depth":self._queue.qsize(),"dropped_records":self._dropped,
                 "committed_records":self._committed,"schema_version":1,
                 "backup_paused":False,
@@ -139,6 +141,7 @@ class ThermalStorage:
                     self._dropped += 1
                     self._record_error(exc, "failed")
                 finally:
+                    self._capacity = store.capacity
                     self._queue.task_done()
         except Exception as exc:
             self._failed = True
