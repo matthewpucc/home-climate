@@ -113,6 +113,61 @@ class ThermalHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.store.open()
         with closing(sqlite3.connect(self.path)) as db: self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],999)
 
+    def test_reusable_wal_does_not_permanently_block_recording(self):
+        self.append(1000)
+        db = self.store.db
+        db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        before = self.store._measure_space()
+        self.assertGreater(before["wal_bytes"], 0)
+        self.store.retention = Retention(max_bytes=before["used_bytes"]+before["wal_bytes"])
+        self.append(1010)
+        self.assertEqual(self.store.capacity["wal_bytes_before_checkpoint"], before["wal_bytes"])
+        self.assertEqual(self.store.capacity["wal_bytes"], 0)
+        self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone(), (1000,))
+        self.assertEqual(len(self.store.lookback(0,2000)["decisions"]), 2)
+
+    def test_pinned_reader_preserves_guard_and_next_write_recovers(self):
+        self.append(1000)
+        with closing(sqlite3.connect(self.path)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM decisions").fetchone()
+            self.append(1010)
+            before = self.store._measure_space()
+            self.store.retention = Retention(max_bytes=before["used_bytes"]+1)
+            with self.assertRaisesRegex(OSError, "budget"):
+                self.append(1020)
+            self.assertGreater(self.store.capacity["wal_bytes"], 0)
+            self.assertEqual(reader.execute("SELECT count(*) FROM decisions").fetchone(), (1,))
+            self.assertEqual(self.store.db.execute("PRAGMA busy_timeout").fetchone(), (1000,))
+        self.append(1030)
+        self.assertEqual([r["at"] for r in self.store.lookback(0,2000)["decisions"]],
+                         [1000,1010,1030])
+
+    def test_real_page_pressure_recovers_after_normal_expiry(self):
+        for at in (1000,1300):
+            self.store.append("entry","session",at,REGIME,{**snapshot(at),"padding":"x"*64000})
+        self.store.retention = Retention(max_bytes=self.store._measure_space()["used_bytes"])
+        with self.assertRaisesRegex(OSError, "budget"):
+            self.append(1400)
+        self.store.cleanup(32*DAY, batch_buckets=1)
+        self.assertEqual(len(self.store.lookback(0,2000)["decisions"]), 2)
+        self.store.cleanup(32*DAY, batch_buckets=1)
+        self.append(32*DAY)
+        self.assertGreater(self.store.capacity["reusable_bytes"], 0)
+        self.assertEqual(len(self.store.lookback(0,2000)["summaries"]), 2)
+        self.assertEqual(len(self.store.lookback(31*DAY,33*DAY)["decisions"]), 1)
+
+    def test_disk_reserve_takes_priority_over_checkpoint(self):
+        self.append(1000)
+        before = self.store._measure_space()
+        self.store.retention = Retention(max_bytes=before["used_bytes"]+1)
+        with patch("house_climate.thermal_history.shutil.disk_usage") as disk:
+            disk.return_value.free = 0
+            with self.assertRaisesRegex(OSError, "free space"):
+                self.append(1010)
+        self.assertEqual(self.store.capacity["wal_bytes"], before["wal_bytes"])
+        self.assertNotIn("wal_bytes_before_checkpoint", self.store.capacity)
+
     def test_budget_does_not_delete_evidence(self):
         self.append(1000)
         self.store.retention=Retention(max_bytes=1)
