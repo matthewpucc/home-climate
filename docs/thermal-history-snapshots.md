@@ -11,7 +11,7 @@ success.
 
 - Working SQLite database and WAL: `.cache/house_climate_thermal.sqlite` and
   sidecars, excluded from stock HA configuration archives.
-- Backup authority: `.storage/house_climate_thermal.snapshot`, a closed immutable
+- Backup authority: `.storage/house_climate_thermal.v2.snapshot`, a closed immutable
   envelope containing a compact compressed SQLite database.
 - Initial setup/migration creates and verifies a snapshot before switching away
   from the legacy database. Normal restart validates and retains the working DB.
@@ -22,10 +22,10 @@ success.
 - Snapshot publication is serialized across runtime reloads. A cancelled caller
   can leave its bounded executor work running until completion, but cannot leave
   a writer fence behind. Shutdown requests cancellation through a thread event.
-- Snapshot work has a 30-second cooperative deadline (SQLite progress callbacks,
+- Snapshot work has a 120-second cooperative deadline (SQLite progress callbacks,
   streaming checks); OS filesystem calls such as fsync can exceed it. Lock/startup
-  waits are separately bounded at 60 seconds. Failure is visible as a failed
-  pre-hook, a warning and snapshot diagnostics; prior working history remains.
+  waits are separately bounded at 60 seconds. A failed refresh leaves prior working history intact. HA can continue
+  the backup with a persistent warning and potentially stale or absent history.
 - For an already migrated valid working DB, failure to refresh on ordinary
   restart does not stop recording. First migration/restore failures do not fall
   through to creating empty history.
@@ -37,7 +37,8 @@ it. Atomic rename alone is insufficient for variable-size files: replacing a
 smaller file with a larger database at this boundary silently truncates the
 archive; replacing a larger file with a smaller one can fail the archive.
 
-Every published envelope inode has exactly **1,074,790,400 bytes** (1 GiB + 1 MiB).
+Every v2 envelope has exactly **4,297,064,448 bytes** (4 GiB + 2 MiB).
+This includes the 4096-byte header and room for worst-case zlib expansion.
 The header contains version, codec, payload lengths, generation, capture time,
 last decision timestamp, and SHA-256 digests. Publication writes a new excluded
 staging file, fsyncs, then atomically renames it. Readers get a complete old or
@@ -46,7 +47,7 @@ SQLite integrity, schema and required tables are checked. Restore validates
 lengths, decompression bounds, both digests and SQLite integrity before installing
 its working database without overwriting an existing file/sidecar.
 
-The uncompressed compact database is bounded at the existing **1 GiB** history
+The uncompressed compact database is bounded at the **4 GiB** history
 budget, not a smaller silently imposed retention limit. Compression overflow or
 budget violation rejects refresh; it never drops retained records to fit. The
 existing raw/rollup/episode retention policy is unchanged. Capacity must never be
@@ -56,17 +57,27 @@ migration rules.
 ## Disk and performance tradeoff
 
 Zero padding is sparse on initial publication and compresses well in an archive.
-**Stock restore does not preserve that sparseness.** A synthetic small-history
-benchmark with actual securetar and production envelope size measured about
-2.7 seconds to gzip the member (about 1.0 MiB compressed) and 4.7 seconds to extract
-it, allocating the full 1.001 GiB. This is a cloud test machine, not a prediction
-for the user's HA hardware. The live history database size was not available.
+**Stock restore does not preserve that sparseness.**
+Allow for these separate phases in addition to existing files, backup archives,
+other HA data and concurrent growth.
 
-Supervisor restores through an extracted temporary tree and a copied config tree,
-so it can temporarily materialize two envelope copies (over 2 GiB), in addition to
-other HA files and subsequent working-DB extraction. Publication checks room for
-two physical SQLite copies plus the existing 256 MiB reserve; restored DB import
-checks its declared raw size plus that reserve. These checks cannot reserve space
+- Publication checks for three times the source SQLite page allocation plus
+  256 MiB free (clone, VACUUM temporary database and rollback journal). At
+  4 GiB allocated this is 12.25 GiB free. The subsequent compression stage
+  keeps the compact clone and writes one new envelope. Existing snapshots
+  stay in place until atomic replacement of v2. Reusable pages can make the
+  source allocation larger than the live budget.
+- Supervisor can materialize both an extracted and a copied configuration.
+  With both snapshot versions present this can exceed 10 GiB just for the
+  envelopes. Import additionally checks for declared raw size plus 256 MiB
+  (up to 4.25 GiB). Allow more if staging overlaps.
+- Compression and decompression stream in bounded 1 MiB chunks. Even a small
+  payload costs a full logical member scan for stock tar. Larger histories
+  can increase startup, archive and recovery times. Verify a successful backup
+  and isolated restore on representative hardware. The cooperative deadline
+  does not guarantee that a full-size history can be processed in time.
+
+These checks cannot reserve space
 against another process and cannot prevent stock Supervisor running out of space
 before this integration starts. No-space errors preserve prior artifacts and do
 not silently initialize empty history. A failed directory fsync after atomic
@@ -75,7 +86,17 @@ reported as a failure, not successful publication.
 
 ## Restore and migration rules
 
-Verified against stock Core 2026.11.1 and Supervisor 2026.11.0:
+A surviving working database wins. If absent, restore v2 first. Only if
+v2 is absent, accept the original `.storage/house_climate_thermal.snapshot`
+(HCTHSNP1, 1 GiB + 1 MiB envelope, 1 GiB raw limit). A corrupt v2 fails closed
+even if v1 survives. A v1 restore publishes v2 on the next successful backup
+refresh or ordinary restart. The old artifact remains untouched and can be
+stale. Older readers cannot restore v2 and may instead load stale v1 or start
+empty after cache loss. Before downgrading preserve current history offline
+and verify a compatible pre-upgrade recovery point. Older writers can also
+stall or reject snapshots above their 1 GiB budget.
+
+Archive behavior previously verified against stock Core 2026.11.1 and Supervisor 2026.11.0:
 
 - Both configuration archive filters exclude direct `.cache/*` children and keep
   the `.storage` snapshot. Staging directories under cache are excluded as well.
@@ -116,8 +137,8 @@ Verified against stock Core 2026.11.1 and Supervisor 2026.11.0:
 Snapshot recovery point is the online capture associated with a successful pre
 hook. It is not a promise of a strict five-minute RPO. Diagnostics expose capture
 metadata, age, progress and errors. Repeated failed refreshes can leave an older
-last-good snapshot, but the failed pre-hook stops that backup attempt rather than
-quietly claiming freshness. Loss is limited to diagnostic evidence newer than
+last-good snapshot, and the rest of the HA backup can still succeed. Check the persistent
+warning and snapshot generation before relying on it. Loss is limited to diagnostic evidence newer than
 whichever backup is actually restored; controls/settings remain separate.
 
 ## Reproduction and tests

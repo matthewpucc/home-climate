@@ -22,11 +22,15 @@ import zlib
 from .thermal_history import SCHEMA, Retention
 
 # Never change this capacity in place: use a new artifact name/format instead.
-ENVELOPE_BYTES = 1024 ** 3 + 1024 ** 2
-MAX_DATABASE_BYTES = 1024 ** 3
+V1_ENVELOPE_BYTES = 1024 ** 3 + 1024 ** 2
+V1_MAX_DATABASE_BYTES = 1024 ** 3
+# Fixed v2 capacity includes the header and worst-case zlib expansion.
+ENVELOPE_BYTES = 4 * 1024 ** 3 + 2 * 1024 ** 2
+MAX_DATABASE_BYTES = 4 * 1024 ** 3
+TIMEOUT_SECONDS = 120
 HEADER_BYTES = 4096
 CHUNK_BYTES = 1024 ** 2
-MAGIC = b'HCTHSNP1'
+MAGIC = b'HCTHSNP2'
 TABLES = {'regimes', 'decisions', 'observations', 'summaries', 'episodes', 'metadata'}
 
 
@@ -85,7 +89,7 @@ def _validate_database(path, stop, deadline):
     return last
 
 
-def validate_database(path, stop=None, *, timeout=30):
+def validate_database(path, stop=None, *, timeout=TIMEOUT_SECONDS):
     """Read-only validation, including any legacy WAL; never create a database."""
     _validate_database(Path(path), stop, _deadline(timeout))
 
@@ -96,8 +100,8 @@ def _clone(source, target, stop, deadline):
         _progress(dst, stop, deadline)
         pages = src.execute("PRAGMA page_count").fetchone()[0]
         page_size = src.execute("PRAGMA page_size").fetchone()[0]
-        # Online backup and VACUUM may briefly need two full database copies.
-        if shutil.disk_usage(target.parent).free < 2 * pages * page_size + Retention().min_free_bytes:
+        # Allow for the clone, VACUUM temporary database and rollback journal.
+        if shutil.disk_usage(target.parent).free < 3 * pages * page_size + Retention().min_free_bytes:
             raise OSError("Insufficient free space for a thermal snapshot")
         src.backup(dst, pages=128, sleep=.01,
                    progress=lambda *_: _check(stop, deadline))
@@ -133,7 +137,7 @@ def _install_database(staged, destination):
     _fsync_dir(destination.parent)
 
 
-def copy_online(source, dest, stop=None, *, timeout=30):
+def copy_online(source, dest, stop=None, *, timeout=TIMEOUT_SECONDS):
     """Migrate a live/legacy database including WAL without modifying its source."""
     dest = Path(dest)
     _fresh_destination(dest)
@@ -146,7 +150,7 @@ def copy_online(source, dest, stop=None, *, timeout=30):
         _install_database(staged, dest)
 
 
-def publish(source, snapshot, staging_dir, stop=None, *, timeout=30):
+def publish(source, snapshot, staging_dir, stop=None, *, timeout=TIMEOUT_SECONDS):
     """Publish a compact, compressed, immutable SQLite snapshot atomically.
 
     The caller must serialize publications. staging_dir must be backup-excluded
@@ -183,7 +187,7 @@ def publish(source, snapshot, staging_dir, stop=None, *, timeout=30):
                 write(compressor.compress(chunk))
             write(compressor.flush())
             info = SnapshotInfo(uuid.uuid4().hex, time.time(), raw_size, compressed_size, last_commit)
-            metadata = {**info.__dict__, 'version':1, 'codec':'zlib', 'schema':SCHEMA,
+            metadata = {**info.__dict__, 'version':2, 'codec':'zlib', 'schema':SCHEMA,
                         'raw_sha256':raw_hash.hexdigest(), 'compressed_sha256':compressed_hash.hexdigest()}
             header = json.dumps(metadata, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
             if len(header) > HEADER_BYTES - 12:
@@ -200,19 +204,23 @@ def publish(source, snapshot, staging_dir, stop=None, *, timeout=30):
 
 
 def _read_header(stream):
-    if os.fstat(stream.fileno()).st_size != ENVELOPE_BYTES:
-        raise SnapshotError('Snapshot envelope has an unexpected fixed size')
     prefix = stream.read(12)
-    if len(prefix) != 12 or prefix[:8] != MAGIC:
+    if len(prefix) == 12 and prefix[:8] == MAGIC:
+        version, capacity, limit = 2, ENVELOPE_BYTES, MAX_DATABASE_BYTES
+    elif len(prefix) == 12 and prefix[:8] == b'HCTHSNP1':
+        version, capacity, limit = 1, V1_ENVELOPE_BYTES, V1_MAX_DATABASE_BYTES
+    else:
         raise SnapshotError('Unsupported thermal snapshot format')
+    if os.fstat(stream.fileno()).st_size != capacity:
+        raise SnapshotError('Snapshot envelope has an unexpected fixed size')
     length = struct.unpack('>I', prefix[8:])[0]
     if not 0 < length <= HEADER_BYTES - 12:
         raise SnapshotError('Invalid snapshot header length')
     try:
         meta = json.loads(stream.read(length))
-        if meta['version'] != 1 or meta['codec'] != 'zlib' or meta['schema'] != SCHEMA:
+        if meta['version'] != version or meta['codec'] != 'zlib' or meta['schema'] != SCHEMA:
             raise SnapshotError('Unsupported snapshot version, codec or schema')
-        for field, bound in (('raw_bytes', MAX_DATABASE_BYTES), ('compressed_bytes', ENVELOPE_BYTES-HEADER_BYTES)):
+        for field, bound in (('raw_bytes', limit), ('compressed_bytes', capacity-HEADER_BYTES)):
             if type(meta[field]) is not int or not 0 < meta[field] <= bound:
                 raise SnapshotError('Invalid snapshot payload length')
         for field in ('raw_sha256', 'compressed_sha256'):
@@ -233,7 +241,7 @@ def _read_header(stream):
     return meta
 
 
-def restore(snapshot, dest, stop=None, *, timeout=30):
+def restore(snapshot, dest, stop=None, *, timeout=TIMEOUT_SECONDS, expected_version=None):
     """Validate and extract one immutable inode; never overwrite surviving history."""
     snapshot, dest = Path(snapshot), Path(dest)
     _fresh_destination(dest)
@@ -242,6 +250,8 @@ def restore(snapshot, dest, stop=None, *, timeout=30):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with snapshot.open('rb') as src, tempfile.TemporaryDirectory(prefix='.thermal-restore-', dir=dest.parent) as tmp:
         meta = _read_header(src)
+        if expected_version is not None and meta['version'] != expected_version:
+            raise SnapshotError('Snapshot version does not match its archive path')
         if shutil.disk_usage(dest.parent).free < meta['raw_bytes'] + Retention().min_free_bytes:
             raise OSError('Insufficient free space to restore thermal history')
         staged = Path(tmp)/'history.sqlite'

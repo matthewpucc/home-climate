@@ -138,7 +138,7 @@ failure is visible and requires reload after repair; subsequent submissions are
 rejected and counted rather than silently queued to a dead writer.
 
 Initial safeguards pause ingestion below 256 MiB filesystem free space or when
-used database pages plus WAL reach 1 GiB. These are conservative initial budgets,
+used database pages plus WAL reach 4 GiB. These are conservative initial budgets,
 not measured growth estimates or hard physical-file ceilings: allocated empty
 pages are reusable, and a transaction can grow the file beyond the preflight
 budget. Maintenance remains possible under pressure. Failed cleanup/ingestion
@@ -172,12 +172,12 @@ copy separately or edit the live journal.
   cleanup still runs before writes when due. Check the oldest decision and
   observation timestamps against the 30-day window. Unfinished source
   rollups defer decision expiry. If retained data fills the budget, plan
-  capacity together with the 1 GiB compact snapshot limit before changing
+  capacity together with the 4 GiB compact snapshot limit before changing
   either. Do not force expiry or remove the database.
 
 Verify recovery by observing several new commits, stable drop counts and
 a healthy snapshot. A watchdog recovery message requires fresh progress.
-Rolling back the code needs no database conversion.
+Review [v2 backup and downgrade requirements](thermal-history-snapshots.md) before rollback.
 
 On shutdown, queued data may be discarded and counted; SQLite work is interrupted
 and the thread join is bounded to two seconds **after equipment shutdown work**.

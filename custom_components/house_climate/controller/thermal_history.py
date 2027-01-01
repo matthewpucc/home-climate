@@ -37,7 +37,7 @@ class Retention:
     five_minute_days: int = 365
     hourly_days: int = 1095
     episode_days: int = 365
-    max_bytes: int = 1024 * 1024 * 1024
+    max_bytes: int = 4 * 1024 ** 3
     min_free_bytes: int = 256 * 1024 * 1024
 
     def __post_init__(self):

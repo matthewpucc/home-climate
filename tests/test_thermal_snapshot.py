@@ -118,6 +118,32 @@ class ThermalSnapshotTests(unittest.TestCase):
             with self.assertRaises(snap.SnapshotError):self.publish()
         self.assertEqual(before,self.artifact.read_bytes())
 
+    def test_format_capacity_covers_recorder_and_zlib_bound(self):
+        self.patch.stop()
+        size = snap.Retention().max_bytes
+        self.assertEqual(size, 4 * 1024**3)
+        self.assertEqual(size, snap.MAX_DATABASE_BYTES)
+        bound = size + (size >> 12) + (size >> 14) + (size >> 25) + 13
+        self.assertGreaterEqual(snap.ENVELOPE_BYTES, bound + snap.HEADER_BYTES)
+
+    def test_legacy_header_cannot_claim_new_raw_budget(self):
+        self.publish()
+        self.rewrite_header(lambda m: m.update(version=1, raw_bytes=1024**3 + 1))
+        with self.artifact.open('r+b') as stream:
+            stream.write(b'HCTHSNP1')
+        with patch.object(snap, 'V1_ENVELOPE_BYTES', snap.ENVELOPE_BYTES):
+            with self.assertRaisesRegex(snap.SnapshotError, 'metadata'):
+                self.restore()
+
+    def test_vacuum_scratch_reserve_includes_rollback_journal(self):
+        info = self.publish()
+        before = self.artifact.stat().st_ino
+        free = snap.Retention().min_free_bytes + 2 * info.raw_bytes
+        with patch.object(snap.shutil, 'disk_usage', return_value=type('Usage', (), {'free': free})()):
+            with self.assertRaises(OSError):
+                self.publish()
+        self.assertEqual(before, self.artifact.stat().st_ino)
+
     def test_low_space_keeps_prior_artifact(self):
         self.publish();before=self.artifact.read_bytes()
         with patch.object(snap.shutil,'disk_usage',return_value=type('Usage',(),{'free':0})()):
@@ -155,7 +181,7 @@ class ThermalSnapshotTests(unittest.TestCase):
 
     def test_header_lengths_and_version_rejected(self):
         for changes in ({'raw_bytes':snap.MAX_DATABASE_BYTES+1},{'compressed_bytes':snap.ENVELOPE_BYTES},
-                        {'version':2},{'generation':'invalid'},{'created_at':float('nan')}):
+                        {'version':1},{'generation':'invalid'},{'created_at':float('nan')}):
             with self.subTest(changes=changes):
                 self.publish();self.rewrite_header(lambda m:m.update(changes))
                 with self.assertRaises(snap.SnapshotError):self.restore()

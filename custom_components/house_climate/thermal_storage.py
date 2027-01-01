@@ -5,6 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import threading
@@ -34,7 +35,8 @@ class ThermalStorage:
         # The mutable SQLite/WAL is never the backup authority.
         self.path = Path(hass.config.path(".cache", "house_climate_thermal.sqlite"))
         self.legacy_path = Path(hass.config.path(".storage", "house_climate_thermal.sqlite"))
-        self.snapshot_path = Path(hass.config.path(".storage", "house_climate_thermal.snapshot"))
+        self.v1_snapshot_path = Path(hass.config.path(".storage", "house_climate_thermal.snapshot"))
+        self.snapshot_path = Path(hass.config.path(".storage", "house_climate_thermal.v2.snapshot"))
         self.regime = {"configuration_hash":digest(config.to_dict()), "rooms": {
             name:{"head":room.head,"probes":[asdict(p) for p in room.probes]}
             for name,room in config.zones.items()}}
@@ -185,9 +187,11 @@ class ThermalStorage:
         if not self.path.exists() and any(Path(str(self.path)+suffix).exists()
                                           for suffix in ("-wal", "-shm")):
             raise RuntimeError("Thermal working database is missing but sidecars remain")
+        # Never fall back to stale v1 history if v2 exists but cannot be read.
+        snapshot = self.snapshot_path if os.path.lexists(self.snapshot_path) else self.v1_snapshot_path
         if self.path.exists():
             thermal_snapshot.validate_database(self.path, self._stop)
-            had_snapshot = self.snapshot_path.exists()
+            had_snapshot = snapshot.exists()
             try:
                 self._publish_snapshot()
             except Exception:
@@ -196,9 +200,9 @@ class ThermalStorage:
                 # A first-ever migration still requires a published artifact.
                 if not had_snapshot or self.legacy_path.exists() or self._stop.is_set():
                     raise
-        elif self.snapshot_path.exists():
+        elif os.path.lexists(snapshot):
             self._snapshot_info = thermal_snapshot.restore(
-                self.snapshot_path, self.path, self._stop)
+                snapshot, self.path, self._stop, expected_version=2 if snapshot == self.snapshot_path else 1)
             self._recovered_from_snapshot = True
         elif self.legacy_path.exists():
             # Source may include committed WAL. SQLite backup captures both;

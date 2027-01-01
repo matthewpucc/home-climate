@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.59
+
+- Raise the thermal recorder budget to 4 GiB with unchanged retention and control. Publish a separate v2 snapshot and retain v1 restore support. Review [backup space and downgrade requirements](docs/thermal-history-snapshots.md) before upgrading.
+
 ## 0.9.58
 
 - Retry the thermal recorder space check after a SQLite checkpoint when the journal alone pushes usage over budget. Include capacity counters in diagnostics. Existing retention, snapshot and control behavior are unchanged.
