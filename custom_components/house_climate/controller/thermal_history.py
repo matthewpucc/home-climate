@@ -144,6 +144,11 @@ class ThermalHistory:
             inserted = db.execute("INSERT OR IGNORE INTO decisions VALUES (?,?,?,?,?)", (entry,session,at,regime,body)).rowcount
             if not inserted:
                 return
+            # A late insertion behind the export cursor requires a safe replay.
+            # Keep this reset atomic with the insert, including trial events.
+            cursor = db.execute("SELECT value FROM metadata WHERE key='decision_archive_v1'").fetchone()
+            if cursor and [at, entry, session] <= json.loads(cursor[0]):
+                db.execute("UPDATE metadata SET value='[]' WHERE key='decision_archive_v1'")
             # Trial lifecycle journal entries are durable events, not empty
             # room samples; do not break otherwise continuous demand episodes.
             if payload.get("event") == "fan_trial":
@@ -224,7 +229,9 @@ class ThermalHistory:
                 db.execute("DELETE FROM summaries WHERE entry=? AND room=? AND regime=? AND source=? AND width=300 AND bucket>=? AND bucket<?", (entry,room,regime,source,bucket,bucket+3600))
             # Decisions are contextual snapshots, not losslessly summarized.
             # Only prune a bounded batch after source rollups for that period finish.
-            if not db.execute("SELECT 1 FROM observations WHERE at<? LIMIT 1", (raw_before,)).fetchone():
+            # Once opted in, only a verified remote receipt can retire decisions.
+            if (not db.execute("SELECT 1 FROM metadata WHERE key='decision_archive_v1'").fetchone()
+                    and not db.execute("SELECT 1 FROM observations WHERE at<? LIMIT 1", (raw_before,)).fetchone()):
                 db.execute("DELETE FROM decisions WHERE rowid IN (SELECT rowid FROM decisions WHERE at<? LIMIT 1000)", (raw_before,))
             db.execute("DELETE FROM episodes WHERE id IN (SELECT id FROM episodes WHERE end IS NOT NULL AND end<? LIMIT 1000)", (now-self.retention.episode_days*DAY,))
             db.execute("DELETE FROM summaries WHERE rowid IN (SELECT rowid FROM summaries WHERE width=3600 AND bucket<? LIMIT 1000)", (hourly_before,))

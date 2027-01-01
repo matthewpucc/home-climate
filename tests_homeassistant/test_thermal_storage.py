@@ -169,6 +169,27 @@ class BackupTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.01)
         self.fail(str(self.storage.diagnostics))
 
+    async def test_decision_pin_survives_reload_and_rescan(self):
+        import json
+        from custom_components.house_climate.controller.decision_archive import DecisionArchive
+        import hashlib
+        path = self.storage.archive_config
+        path.write_text(json.dumps({"decision_export":True}))
+        await self.ready()
+        await self.record("heat")
+        source = DecisionArchive(self.storage.path)
+        body = await self.hass.async_add_executor_job(source.batch)
+        receipt = {"count":1, "sha256":hashlib.sha256(b"copy\n"+body).hexdigest()}
+        self.assertTrue(await self.hass.async_add_executor_job(source.ack, receipt))
+        for settings in ({}, {"decision_export":True, "decision_rescan_id":"second"}):
+            await self.storage.async_close()
+            path.write_text(json.dumps(settings))
+            self.storage = ThermalStorage(self.hass, config(), "entry")
+            await self.ready()
+            await self.record("cool")
+            batch = await self.hass.async_add_executor_job(source.batch)
+            self.assertEqual(batch.count(b"\n"), 3 if settings else 1)
+
     async def test_snapshot_restores_and_missing_post_does_not_pause(self):
         from custom_components.house_climate.controller import thermal_snapshot
         await self.ready()

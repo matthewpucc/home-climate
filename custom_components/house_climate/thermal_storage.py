@@ -33,6 +33,7 @@ class ThermalStorage:
         # Supervisor excludes direct .cache children from every config archive.
         # The mutable SQLite/WAL is never the backup authority.
         self.path = Path(hass.config.path(".cache", "house_climate_thermal.sqlite"))
+        self.archive_config = Path(hass.config.path("home_climate_archive.json"))
         self.legacy_path = Path(hass.config.path(".storage", "house_climate_thermal.sqlite"))
         self.snapshot_path = Path(hass.config.path(".storage", "house_climate_thermal.snapshot"))
         self.regime = {"configuration_hash":digest(config.to_dict()), "rooms": {
@@ -116,6 +117,23 @@ class ThermalStorage:
             if self._stop.is_set():
                 return
             store.open()
+            # Latch before the first retention pass, independently of listener
+            # startup or TLS failures. Removing config must not unpin history.
+            try:
+                settings = json.loads(self.archive_config.read_text())
+            except FileNotFoundError:
+                settings = {}
+            except (OSError, ValueError):
+                settings = None
+            if isinstance(settings, dict) and settings.get("decision_export") is True:
+                with store.db:
+                    store.db.execute("INSERT OR IGNORE INTO metadata VALUES ('decision_archive_v1','[]')")
+                    scan = settings.get("decision_rescan_id")
+                    if isinstance(scan, str) and 0 < len(scan) <= 64:
+                        previous = store.db.execute("SELECT value FROM metadata WHERE key='decision_scan'").fetchone()
+                        if previous != (scan,):
+                            store.db.execute("UPDATE metadata SET value='[]' WHERE key='decision_archive_v1'")
+                            store.db.execute("INSERT OR REPLACE INTO metadata VALUES ('decision_scan',?)", (scan,))
             store.db.set_progress_handler(lambda: int(self._stop.is_set()), 1000)
             while not self._stop.is_set():
                 try:

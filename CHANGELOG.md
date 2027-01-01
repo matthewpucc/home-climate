@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.59
+
+- Add opt-in [thermal decision export](docs/decision-archive.md) through the existing private archive listener. Preserve the local budget and snapshot format. Reclaim requires separate approval and verified remote receipts. Control and raw replay remain independent.
+
 ## 0.9.58
 
 - Retry the thermal recorder space check after a SQLite checkpoint when the journal alone pushes usage over budget. Include capacity counters in diagnostics. Existing retention, snapshot and control behavior are unchanged.
