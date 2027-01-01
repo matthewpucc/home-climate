@@ -111,7 +111,7 @@ class BackupManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await self.hass.async_add_executor_job(archive)
                 with tarfile.open(archive_path) as tar:
                     names = tar.getnames()
-                    self.assertIn("data/.storage/house_climate_thermal.snapshot", names)
+                    self.assertIn("data/.storage/house_climate_thermal.v2.snapshot", names)
                     self.assertFalse(any(n.startswith("data/.cache/") for n in names))
                 await self.record("newer working history, must not survive restore")
                 await self.storage.async_close()

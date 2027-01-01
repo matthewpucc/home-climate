@@ -54,7 +54,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             status = self.storage.diagnostics
             self.assertEqual(status["error_reason"], "storage_budget")
             self.assertEqual(status["dropped_records"], 1)
-            self.assertEqual(status["capacity_before_append"]["used_bytes"], 1024**3)
+            self.assertEqual(status["capacity_before_append"]["used_bytes"], 4 * 1024**3)
         self.storage.observe("live", {"mode":"heat"})
         for _ in range(100):
             if self.storage.diagnostics["committed_records"]: break
@@ -224,6 +224,57 @@ class BackupTests(unittest.IsolatedAsyncioTestCase):
         result = await self.hass.async_add_executor_job(read_history, self.storage.path, 0, 9999999999)
         self.assertEqual(len(result["decisions"]), 1)
         self.assertTrue(self.storage.diagnostics["recovered_from_snapshot"])
+
+    async def legacy_envelope(self):
+        # The v1 payload codec/schema are unchanged. Only rewrite the small
+        # header and sparse logical length, never read the padding into RAM.
+        import json
+        import shutil
+        import struct
+        await self.ready()
+        await self.record("heat")
+        await self.storage.async_pre_backup()
+        await self.storage.async_close()
+        shutil.rmtree(self.storage.path.parent)
+        old = self.storage.v1_snapshot_path
+        self.storage.snapshot_path.rename(old)
+        with old.open("r+b") as f:
+            self.assertEqual(f.read(8), b"HCTHSNP2")
+            header = json.loads(f.read(struct.unpack(">I", f.read(4))[0]))
+            header["version"] = 1
+            data = json.dumps(header).encode()
+            f.seek(0)
+            f.write(b"HCTHSNP1" + struct.pack(">I", len(data)) + data)
+            f.truncate(1024**3 + 1024**2)
+        self.storage = ThermalStorage(self.hass, config(), "entry")
+        return old
+
+    async def test_v1_restore_then_v2_publication_and_precedence(self):
+        import shutil
+        old = await self.legacy_envelope()
+        before = old.stat()
+        await self.ready()
+        self.assertTrue(self.storage.diagnostics["recovered_from_snapshot"])
+        await self.record("cool")
+        await self.storage.async_pre_backup()
+        self.assertEqual(old.stat().st_ino, before.st_ino)
+        self.assertEqual(old.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(self.storage.snapshot_path.stat().st_size, 4 * 1024**3 + 2 * 1024**2)
+        await self.storage.async_close()
+        shutil.rmtree(self.storage.path.parent)
+        self.storage = ThermalStorage(self.hass, config(), "entry")
+        await self.ready()
+        result = await self.hass.async_add_executor_job(read_history, self.storage.path, 0, 9999999999)
+        self.assertEqual(len(result["decisions"]), 2)
+
+    async def test_bad_v2_never_falls_back_to_stale_v1(self):
+        old = await self.legacy_envelope()
+        self.storage.snapshot_path.write_bytes(b"invalid")
+        self.storage.start()
+        await self.hass.async_add_executor_job(self.storage._thread.join, 2)
+        self.assertTrue(self.storage._failed)
+        self.assertFalse(self.storage.path.exists())
+        self.assertTrue(old.exists())
 
     async def test_legacy_migration_keeps_committed_wal_and_rollback_copy(self):
         from custom_components.house_climate.controller.thermal_history import ThermalHistory
